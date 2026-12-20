@@ -2,8 +2,11 @@
 #include "splitscreen_model.h"
 #include "splitscreen_internal.h"
 #include "Extension/Boot/offline_steam.h"
+#include "Extension/Boot/user_data_redirect.h"
 #include "Extension/Multiplayer/Session/session.h"
+#include "Extension/Rendering/graphics_labels.h"
 #include "Extension/Scripting/lua_startup.h"
+#include "Extension/Settings/named_settings.h"
 #include "Extension/UI/Overlay/input_capture.h"
 #include "Extension/UI/Overlay/overlay.h"
 #include "Engine/Core/Log/logging.h"
@@ -84,6 +87,24 @@ bool init(std::uintptr_t base) noexcept {
                 for (std::size_t i = 0; i < 4; ++i) c.player_monitors[i] = c.ipc_state->player_monitors[i];
                 for (std::size_t m = 0; m < kMaxMonitors; ++m) c.monitor_layouts[m] = c.ipc_state->monitor_layouts[m];
                 c.verbose_logging = c.verbose_logging || c.ipc_state->verbose_logging;
+                c.show_fps = c.ipc_state->show_fps;
+                c.splitscreen_profile_active = c.ipc_state->splitscreen_profile_active;
+                if (c.ipc_state->graphics_preset[0] != '\0') {
+                    c.graphics_preset = std::string(canonical_graphics_preset(c.ipc_state->graphics_preset));
+                }
+                if (c.ipc_state->target_framerate[0] != '\0') {
+                    c.target_framerate = normalize_target_framerate(c.ipc_state->target_framerate);
+                }
+                if (c.ipc_state->options_str[0] != '\0') {
+                    c.options_str = c.ipc_state->options_str;
+                }
+                for (std::size_t m = 0; m < kMaxMonitors; ++m) {
+                    c.monitor_hdr[m] = c.ipc_state->monitor_hdr[m];
+                }
+                c.hdr_initialized = true;
+                g_show_fps.store(c.show_fps, std::memory_order_relaxed);
+                c.pending_preset_update.store(true, std::memory_order_relaxed);
+                c.pending_fps_update.store(true, std::memory_order_relaxed);
             }
         }
 
@@ -233,6 +254,36 @@ void tick(std::uintptr_t, std::uintptr_t, bool ready, bool skater_live) noexcept
                     c.verbose_logging = c.ipc_state->verbose_logging;
                     c.host_monitor_index = c.ipc_state->host_monitor_index;
                     bool layout_changed = (c.layout != c.ipc_state->layout);
+                    bool graphics_changed = false;
+                    bool show_fps_changed = (c.show_fps != c.ipc_state->show_fps);
+                    c.show_fps = c.ipc_state->show_fps;
+                    c.splitscreen_profile_active = c.ipc_state->splitscreen_profile_active;
+                    const std::string ipc_preset(canonical_graphics_preset(c.ipc_state->graphics_preset));
+                    if (c.ipc_state->graphics_preset[0] != '\0' && c.graphics_preset != ipc_preset) {
+                        c.graphics_preset = ipc_preset;
+                        graphics_changed = true;
+                    }
+                    if (c.ipc_state->target_framerate[0] != '\0') {
+                        const std::string ipc_fps = normalize_target_framerate(c.ipc_state->target_framerate);
+                        if (c.target_framerate != ipc_fps) {
+                            c.target_framerate = ipc_fps;
+                            graphics_changed = true;
+                        }
+                    }
+                    if (c.ipc_state->options_str[0] != '\0' && c.options_str != c.ipc_state->options_str) {
+                        c.options_str = c.ipc_state->options_str;
+                        graphics_changed = true;
+                    }
+                    for (std::size_t m = 0; m < kMaxMonitors; ++m) {
+                        if (c.monitor_hdr[m] != c.ipc_state->monitor_hdr[m]) {
+                            c.monitor_hdr[m] = c.ipc_state->monitor_hdr[m];
+                            graphics_changed = true;
+                        }
+                    }
+                    c.hdr_initialized = true;
+                    g_show_fps.store(c.show_fps, std::memory_order_relaxed);
+                    if (graphics_changed) c.pending_preset_update.store(true, std::memory_order_relaxed);
+                    if (show_fps_changed) c.pending_fps_update.store(true, std::memory_order_relaxed);
                     c.layout = c.ipc_state->layout;
                     for (std::size_t m = 0; m < kMaxMonitors; ++m) {
                         if (c.monitor_layouts[m] != c.ipc_state->monitor_layouts[m]) {
@@ -271,6 +322,42 @@ void tick(std::uintptr_t, std::uintptr_t, bool ready, bool skater_live) noexcept
                         join_port = c.ipc_state->host_loopback_port;
                         std::memcpy(join_token.data(), c.ipc_state->host_loopback_token, 16);
                     }
+                }
+            }
+
+            static bool s_guest_was_ready = false;
+            if (ready && !s_guest_was_ready) {
+                s_guest_was_ready = true;
+                c.pending_preset_update.store(true, std::memory_order_relaxed);
+                c.pending_fps_update.store(true, std::memory_order_relaxed);
+            }
+            if (c.pending_preset_update.load(std::memory_order_relaxed) || c.preset_apply_pending) {
+                if (apply_profile_container_settings(true)) {
+                    c.pending_preset_update.store(false, std::memory_order_relaxed);
+                    c.preset_apply_pending = false;
+                }
+            }
+            if (c.fps_reapply_ticks > 0) {
+                --c.fps_reapply_ticks;
+                const std::string want_fps = c.target_framerate.empty() ? std::string("60 FPS") : c.target_framerate;
+                const std::uint32_t fps_int = parse_clamped_target_fps_int(want_fps);
+                const char* sim_key = sim_tier_key_for_fps(fps_int);
+                const char* tf_key = fps_to_tier_key(want_fps);
+                const char* expected_freq = (fps_int < 45u) ? "30.0" : ((fps_int <= 60u) ? "60.0" : "300.0");
+                if (c.fps_reapply_ticks == 2u) {
+                    if (read_tier_user_setting("Target Simulation") != sim_key) {
+                        (void)apply_tier_user_setting("Target Simulation", sim_key);
+                    }
+                    if (read_tier_user_setting("Target Framerate") != tf_key) {
+                        (void)apply_tier_user_setting("Target Framerate", tf_key);
+                    }
+                    (void)change_named_setting("ThreeLaneTimeRegulator.DefaultRenderFrequency", expected_freq, false);
+                }
+            }
+            if (c.pending_fps_update.exchange(false)) {
+                const auto res = change_named_setting("PerfOverlay.DrawFps", c.show_fps ? "1" : "0", false);
+                if (res.starts_with("error: Native settings require the game update thread")) {
+                    c.pending_fps_update.store(true, std::memory_order_relaxed);
                 }
             }
 
@@ -316,6 +403,82 @@ void tick(std::uintptr_t, std::uintptr_t, bool ready, bool skater_live) noexcept
                 }
             }
         } else {
+            if (c.pending_preset_update.load(std::memory_order_relaxed) || c.preset_apply_pending) {
+                if (is_splitscreen_active_ctx(c)) {
+                    if (apply_profile_container_settings(true)) {
+                        c.pending_preset_update.store(false, std::memory_order_relaxed);
+                        c.preset_apply_pending = false;
+                        if (c.windows_tiled || is_any_guest_spawning(c) || active_guest_count(c) > 0) {
+                            do_tile_windows = true;
+                        }
+                    }
+                } else if (c.graphics_overridden) {
+                    if (apply_profile_container_settings(false)) {
+                        c.pending_preset_update.store(false, std::memory_order_relaxed);
+                        c.preset_apply_pending = false;
+                    }
+                } else {
+                    c.pending_preset_update.store(false, std::memory_order_relaxed);
+                    c.preset_apply_pending = false;
+                }
+            }
+            if (c.fps_reapply_ticks > 0) {
+                --c.fps_reapply_ticks;
+                const bool ss_active = is_splitscreen_active_ctx(c);
+                const std::string want_fps = ss_active
+                    ? (c.target_framerate.empty() ? std::string("60 FPS") : c.target_framerate)
+                    : (c.saved_sp_target_framerate.empty() ? std::string("60 FPS") : c.saved_sp_target_framerate);
+                const std::uint32_t fps_int = parse_clamped_target_fps_int(want_fps);
+                const char* sim_key = sim_tier_key_for_fps(fps_int);
+                const char* tf_key = fps_to_tier_key(want_fps);
+                const char* expected_freq = (fps_int < 45u) ? "30.0" : ((fps_int <= 60u) ? "60.0" : "300.0");
+                if (c.fps_reapply_ticks == 2u) {
+                    if (read_tier_user_setting("Target Simulation") != sim_key) {
+                        (void)apply_tier_user_setting("Target Simulation", sim_key);
+                    }
+                    if (read_tier_user_setting("Target Framerate") != tf_key) {
+                        (void)apply_tier_user_setting("Target Framerate", tf_key);
+                    }
+                    (void)change_named_setting("ThreeLaneTimeRegulator.DefaultRenderFrequency", expected_freq, false);
+                }
+            }
+            if (c.pending_fps_update.exchange(false)) {
+                const auto res = change_named_setting("PerfOverlay.DrawFps", c.show_fps ? "1" : "0", false);
+                if (res.starts_with("error: Native settings require the game update thread")) {
+                    c.pending_fps_update.store(true, std::memory_order_relaxed);
+                }
+            }
+            if (is_splitscreen_active_ctx(c) && c.splitscreen_profile_active && (c.tick_count % 60 == 0)) {
+                try {
+                    const auto ss_path = splitscreen_profile_container_path();
+                    if (!ss_path.empty()) {
+                        std::error_code ec;
+                        const auto data_file = ss_path / L"DATA";
+                        if (std::filesystem::exists(data_file, ec)) {
+                            const auto wt = std::filesystem::last_write_time(data_file, ec);
+                            if (!ec && c.last_ss_profile_write_time != std::filesystem::file_time_type{} &&
+                                wt != c.last_ss_profile_write_time) {
+                                c.last_ss_profile_write_time = wt;
+                                const auto reloaded = get_splitscreen_graphics_state(true);
+                                c.graphics_preset = reloaded.preset;
+                                c.target_framerate = reloaded.target_framerate;
+                                c.options_str = reloaded.options_str;
+                                c.monitor_hdr = reloaded.monitor_hdr;
+                                if (c.ipc_state) {
+                                    strncpy_s(c.ipc_state->graphics_preset, c.graphics_preset.c_str(), sizeof(c.ipc_state->graphics_preset) - 1);
+                                    strncpy_s(c.ipc_state->target_framerate, c.target_framerate.c_str(), sizeof(c.ipc_state->target_framerate) - 1);
+                                    strncpy_s(c.ipc_state->options_str, c.options_str.c_str(), sizeof(c.ipc_state->options_str) - 1);
+                                    for (std::size_t m = 0; m < kMaxMonitors; ++m) c.ipc_state->monitor_hdr[m] = c.monitor_hdr[m];
+                                    ++c.ipc_state->sequence;
+                                }
+                                c.pending_preset_update.store(true, std::memory_order_relaxed);
+                            } else if (!ec && c.last_ss_profile_write_time == std::filesystem::file_time_type{}) {
+                                c.last_ss_profile_write_time = wt;
+                            }
+                        }
+                    }
+                } catch (...) {}
+            }
             if (c.pending_restore_host.exchange(false)) do_restore_host = true;
             if (c.pending_tile_windows.exchange(false)) do_tile_windows = true;
             if (c.ipc_state) {
@@ -562,9 +725,12 @@ void tick(std::uintptr_t, std::uintptr_t, bool ready, bool skater_live) noexcept
             }
         }
         if (stop_loopback_now) (void)multiplayer::command("stop");
+        set_splitscreen_profile_active(false);
+        (void)change_named_setting("PerfOverlay.DrawFps", "0", false);
         restore_cpu();
         destroy_loading_banner(c);
         restore_host_window(c);
+        restore_graphics_overrides(c);
         reset_audio_routing();
         if (stop_focus_now) stop_protoinput_focus_loop();
     }

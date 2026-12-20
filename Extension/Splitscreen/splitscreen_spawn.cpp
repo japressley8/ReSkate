@@ -9,6 +9,7 @@
 #include "Engine/Core/Storage/save_database.h"
 #include "Engine/Game/Multiplayer/session_tools.h"
 #include "Extension/Boot/offline_steam.h"
+#include "Extension/Boot/user_data_redirect.h"
 #include "Extension/Multiplayer/Session/session.h"
 #include "Extension/Multiplayer/Steam/steam_social.h"
 #include "Extension/Profile/database_codec.h"
@@ -16,6 +17,7 @@
 #include "Extension/Profile/local_profile_runtime.h"
 #include "Extension/Profile/runtime_internal.h"
 #include "Extension/Progression/local_challenge_runtime.h"
+#include "Extension/Rendering/graphics_labels.h"
 #include "Extension/Skater/no_bail.h"
 #include "Extension/Trainer/trainer.h"
 #include "Extension/UI/Overlay/overlay.h"
@@ -80,17 +82,13 @@ std::uintptr_t get_remote_image_base(HANDLE process) noexcept {
     return base;
 }
 
-void copy_dir_recursive(const std::filesystem::path& src, const std::filesystem::path& dst) {
-    std::error_code ec;
-    if (!std::filesystem::exists(src, ec)) return;
-    std::filesystem::create_directories(dst, ec);
-    std::filesystem::copy(src, dst,
-        std::filesystem::copy_options::recursive | std::filesystem::copy_options::overwrite_existing, ec);
-}
+} // namespace
 
 // Seeds a guest's isolated Game/Skate/data and offline profile DB (never touches plugin_approvals.json).
-void prepare_guest_data_container(std::uint32_t slot) noexcept {
+void prepare_guest_data_container(std::uint32_t slot, bool want_hdr, std::string_view preset, std::string_view options_str) noexcept {
     try {
+        log_verbose("[Splitscreen] [GuestPrep] prepare_guest_data_container: slot={}, want_hdr={}, preset='{}', options_len={}",
+            slot, want_hdr ? "true" : "false", preset, options_str.size());
         const auto reskate_root = user_data::root();
         const auto root = splitscreen_paths::guest_game_root(reskate_root, static_cast<int>(slot));
         std::error_code ec;
@@ -108,30 +106,40 @@ void prepare_guest_data_container(std::uint32_t slot) noexcept {
             }
         }
 
-        std::filesystem::path host_container;
-        for (const auto& candidate : {L"skate.\u2122", L"skate.T"}) {
-            const auto path = host_data / L"2" / candidate;
-            if (std::filesystem::exists(path, ec)) {
-                host_container = path;
-                break;
-            }
+        {
+            static std::mutex s_profile_seed_mutex;
+            std::lock_guard seed_lock(s_profile_seed_mutex);
+            ensure_splitscreen_profile_container();
         }
-        if (!host_container.empty()) {
+        auto ss_path = splitscreen_profile_container_path();
+        if (ss_path.empty()) {
+            ss_path = singleplayer_profile_container_path();
+        }
+        if (!ss_path.empty() && std::filesystem::exists(ss_path, ec)) {
             for (const auto& candidate : {L"skate.\u2122", L"skate.T"}) {
                 const auto guest_account_dir = guest_data / L"2" / candidate;
                 if (!std::filesystem::exists(guest_account_dir, ec)) {
-                    copy_dir_recursive(host_container, guest_account_dir);
+                    copy_container_directory(ss_path, guest_account_dir);
                 }
             }
             auto saved = launcher_game_settings::load(guest_data);
             if (!saved.folders.empty()) {
                 launcher_game_settings::Values changes;
+                changes["HDR"] = want_hdr;
                 if (const auto it_wm = saved.values.find("WindowedMode");
                     it_wm != saved.values.end() && std::holds_alternative<std::int32_t>(it_wm->second)) {
                     changes["WindowedMode"] = std::int32_t{0};
                 }
                 if (saved.values.contains("Accessibility_Party_Menu_Narration")) {
                     changes["Accessibility_Party_Menu_Narration"] = false;
+                }
+                std::string fallback_opts;
+                if (!preset.empty() && preset != "Custom") {
+                    fallback_opts = launcher_game_settings::preset_options("", preset_to_level(preset));
+                }
+                const std::string resolved_opts = guest_options_to_write(options_str, fallback_opts);
+                if (!resolved_opts.empty()) {
+                    changes[launcher_game_settings::options_key] = resolved_opts;
                 }
                 const auto host_saved = launcher_game_settings::load(host_data);
                 for (const auto& audio_key : {
@@ -210,6 +218,8 @@ void prepare_guest_data_container(std::uint32_t slot) noexcept {
     } catch (...) {}
 }
 
+namespace {
+
 std::vector<wchar_t> create_guest_environment_block(
     std::uint32_t slot,
     std::uint32_t width,
@@ -219,7 +229,10 @@ std::vector<wchar_t> create_guest_environment_block(
     bool verbose,
     const std::wstring& wide_audio,
     bool mute_guest,
-    bool audio_inverted)
+    bool audio_inverted,
+    const std::wstring& wide_preset,
+    bool show_fps,
+    bool hdr_enabled)
 {
     LPWCH env_strings = GetEnvironmentStringsW();
     if (!env_strings) return {};
@@ -233,6 +246,10 @@ std::vector<wchar_t> create_guest_environment_block(
     env_map[L"RESKATE_SPLITSCREEN_AUDIO"] = wide_audio;
     env_map[L"RESKATE_SPLITSCREEN_AUDIO_INVERTED"] = audio_inverted ? L"1" : L"0";
     if (mute_guest) env_map[L"RESKATE_MUTE"] = L"1";
+    if (!wide_preset.empty()) env_map[L"RESKATE_SPLITSCREEN_PRESET"] = wide_preset;
+    env_map[L"RESKATE_SPLITSCREEN_FPS"] = show_fps ? L"1" : L"0";
+    env_map[L"RESKATE_SPLITSCREEN_HDR"] = hdr_enabled ? L"1" : L"0";
+    env_map[L"RESKATE_HDR"] = hdr_enabled ? L"1" : L"0";
     if (launcher::offline_mode()) {
         env_map[L"RESKATE_OFFLINE"] = L"1";
         env_map[L"RESKATE_OFFLINE_STEAM_ID"] = std::to_wstring(offline_steam::guest_steam_id(slot));
@@ -386,6 +403,38 @@ void parse_command_line(ServiceContext& c) noexcept {
     }
     if (const wchar_t* invert_arg = cmd ? wcsstr(cmd, L"-audio-inverted ") : nullptr) {
         c.audio_inverted = (invert_arg[16] == L'1');
+    }
+
+    wchar_t env_preset[64]{};
+    if (GetEnvironmentVariableW(L"RESKATE_SPLITSCREEN_PRESET", env_preset, 64) > 0) {
+        c.graphics_preset = std::string(canonical_graphics_preset(wide_to_narrow_ascii(env_preset)));
+    }
+    if (const wchar_t* preset_arg = cmd ? wcsstr(cmd, L"-splitscreen-preset ") : nullptr) {
+        wchar_t buf[64]{};
+        int i = 0;
+        for (const wchar_t* p = preset_arg + 20; *p && *p != L' ' && i < 63; ++p) buf[i++] = *p;
+        c.graphics_preset = std::string(canonical_graphics_preset(wide_to_narrow_ascii(buf)));
+    }
+
+    wchar_t env_fps[8]{};
+    if (GetEnvironmentVariableW(L"RESKATE_SPLITSCREEN_FPS", env_fps, 8) > 0) {
+        c.show_fps = (env_fps[0] == L'1');
+        g_show_fps.store(c.show_fps, std::memory_order_relaxed);
+    }
+    if (const wchar_t* fps_arg = cmd ? wcsstr(cmd, L"-splitscreen-fps ") : nullptr) {
+        c.show_fps = (fps_arg[17] == L'1');
+        g_show_fps.store(c.show_fps, std::memory_order_relaxed);
+    }
+
+    wchar_t env_hdr[8]{};
+    if (GetEnvironmentVariableW(L"RESKATE_HDR", env_hdr, 8) > 0) {
+        c.monitor_hdr.fill(env_hdr[0] == L'1');
+    }
+    if (GetEnvironmentVariableW(L"RESKATE_SPLITSCREEN_HDR", env_hdr, 8) > 0) {
+        c.monitor_hdr.fill(env_hdr[0] == L'1');
+    }
+    if (const wchar_t* hdr_arg = cmd ? wcsstr(cmd, L"-splitscreen-hdr ") : nullptr) {
+        c.monitor_hdr.fill(hdr_arg[17] == L'1');
     }
 }
 
@@ -549,8 +598,12 @@ void spawn_guest(std::uint32_t slot, std::uint32_t pad_slot) noexcept {
     std::wstring exe_path_str;
     std::wstring wide_layout;
     std::wstring wide_audio;
+    std::wstring wide_preset;
+    std::string guest_options;
     bool mute_guest = false;
     bool audio_inverted = false;
+    bool show_fps = false;
+    bool hdr_enabled = false;
     bool verbose = false;
     bool start_loopback_now = false;
     bool need_loopback = false;
@@ -599,6 +652,11 @@ void spawn_guest(std::uint32_t slot, std::uint32_t pad_slot) noexcept {
 
         wide_layout = narrow_ascii_to_wide(canonical_layout(c.layout));
         wide_audio = narrow_ascii_to_wide(canonical_audio_mode(c.audio_mode));
+        const std::string preset_canon(canonical_graphics_preset(c.graphics_preset));
+        wide_preset = narrow_ascii_to_wide(preset_canon);
+        guest_options = c.options_str;
+        show_fps = c.show_fps;
+        hdr_enabled = resolve_hdr_for_slot(c, slot);
         mute_guest = (c.audio_mode == AudioMode::mute_guest);
         audio_inverted = c.audio_inverted;
         verbose = c.verbose_logging;
@@ -633,7 +691,15 @@ void spawn_guest(std::uint32_t slot, std::uint32_t pad_slot) noexcept {
             c.ipc_state->audio_mode = c.audio_mode;
             c.ipc_state->audio_inverted = c.audio_inverted;
             c.ipc_state->verbose_logging = c.verbose_logging;
-            for (std::size_t m = 0; m < kMaxMonitors; ++m) c.ipc_state->monitor_layouts[m] = c.monitor_layouts[m];
+            c.ipc_state->show_fps = c.show_fps;
+            c.ipc_state->splitscreen_profile_active = true;
+            strncpy_s(c.ipc_state->graphics_preset, preset_canon.c_str(), sizeof(c.ipc_state->graphics_preset) - 1);
+            strncpy_s(c.ipc_state->target_framerate, c.target_framerate.c_str(), sizeof(c.ipc_state->target_framerate) - 1);
+            strncpy_s(c.ipc_state->options_str, c.options_str.c_str(), sizeof(c.ipc_state->options_str) - 1);
+            for (std::size_t m = 0; m < kMaxMonitors; ++m) {
+                c.ipc_state->monitor_hdr[m] = c.monitor_hdr[m];
+                c.ipc_state->monitor_layouts[m] = c.monitor_layouts[m];
+            }
             for (std::size_t i = 0; i < 4; ++i) c.ipc_state->player_monitors[i] = c.player_monitors[i];
             c.ipc_state->host_monitor_index = c.host_monitor_index;
             ++c.ipc_state->sequence;
@@ -647,13 +713,15 @@ void spawn_guest(std::uint32_t slot, std::uint32_t pad_slot) noexcept {
     }
 
     update_audio_routing(c, true);
+    set_splitscreen_profile_active(true);
     partition_cpu(false);
     c.pending_tile_windows.store(true, std::memory_order_relaxed);
     if (start_loopback_now) {
         start_local_loopback_host_on_client_thread();
     }
 
-    std::thread([slot, g_idx, spawn_gen, exe_path_str, wide_layout, wide_audio, audio_inverted, mute_guest, pad_slot, guest_w, guest_h, job, verbose]() {
+    std::thread([slot, g_idx, spawn_gen, exe_path_str, wide_layout, wide_audio, wide_preset, guest_options,
+                 audio_inverted, mute_guest, show_fps, hdr_enabled, pad_slot, guest_w, guest_h, job, verbose]() {
         std::shared_ptr<void> proc_handle;
         std::shared_ptr<void> thread_handle;
         bool handed_off = false;
@@ -683,6 +751,9 @@ void spawn_guest(std::uint32_t slot, std::uint32_t pad_slot) noexcept {
                 L" -Window.Width {} -Window.Height {} -Window.AutoSize 0 -Window.FullscreenAutoSize 0"
                 L" -RenderDevice.FullscreenModeEnable 0 -RenderDevice.WindowedBorderless 0",
                 exe_path_str, slot, pad_slot, wide_layout, wide_audio, audio_inverted ? 1 : 0, guest_w, guest_h);
+            if (!wide_preset.empty()) cmd_args += std::format(L" -splitscreen-preset {}", wide_preset);
+            cmd_args += show_fps ? L" -splitscreen-fps 1" : L" -splitscreen-fps 0";
+            cmd_args += hdr_enabled ? L" -splitscreen-hdr 1" : L" -splitscreen-hdr 0";
             if (mute_guest) cmd_args += L" -Audio.Mute 1 -AudioDevice.AudioVolume 0";
             if (verbose) cmd_args += L" -splitscreen-verbose";
 
@@ -690,10 +761,11 @@ void spawn_guest(std::uint32_t slot, std::uint32_t pad_slot) noexcept {
             cmd_buffer.push_back(L'\0');
 
             auto env_block = create_guest_environment_block(
-                slot, guest_w, guest_h, pad_slot, wide_layout, verbose, wide_audio, mute_guest, audio_inverted);
+                slot, guest_w, guest_h, pad_slot, wide_layout, verbose, wide_audio,
+                mute_guest, audio_inverted, wide_preset, show_fps, hdr_enabled);
             const auto working_dir = std::filesystem::path(exe_path_str).parent_path().wstring();
 
-            prepare_guest_data_container(slot);
+            prepare_guest_data_container(slot, hdr_enabled, wide_to_narrow_ascii(wide_preset.c_str()), guest_options);
 
             STARTUPINFOW si{sizeof(STARTUPINFOW)};
             PROCESS_INFORMATION pi{};

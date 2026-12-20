@@ -136,6 +136,17 @@ namespace dingosdk::plugins {
 void receive_message(std::uint64_t, const std::vector<std::uint8_t>&, bool) noexcept {}
 std::vector<std::vector<std::uint8_t>> take_outgoing() noexcept { return {}; }
 }
+namespace dingosdk::offline_steam {
+std::uint64_t guest_steam_id(std::uint32_t slot) noexcept {
+    return 0x0110000100000001ull + (slot ? slot : 1u);
+}
+}
+namespace dingosdk::splitscreen {
+bool is_splitscreen_active() noexcept { return false; }
+bool is_guest() noexcept { return false; }
+std::uint32_t guest_slot() noexcept { return 0; }
+std::uint32_t active_guest_count() noexcept { return 0; }
+}
 
 namespace dingosdk::multiplayer {
 struct SimulatedNetwork {
