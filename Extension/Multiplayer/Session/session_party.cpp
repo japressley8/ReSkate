@@ -254,6 +254,25 @@ void tick_host_parties(Session &s, std::uint64_t now) {
         parties.remove(id);
         if (party) party_notice(s, party, name + " left the lobby.", now);
     }
+    // Local loopback co-op sessions keep every connected guest in the host's party automatically,
+    // including across map transitions and late joins.
+    if (s.transport.is_local_loopback()) {
+        const auto host_id = s.transport.status().local_id;
+        if (host_id) {
+            for (const auto &peer : active_peers(s)) {
+                if (!peer.handshaken || !peer.member.id || peer.member.id == host_id) continue;
+                const auto host_party = parties.party_of(host_id);
+                if (host_party && parties.party_of(peer.member.id) == host_party) continue;
+                (void)parties.invite(host_id, peer.member.id, now);
+                (void)parties.accept(peer.member.id, host_id, now);
+            }
+            if (const auto host_party = parties.party_of(host_id)) {
+                if (const auto *details = parties.party(host_party); details && details->leader != host_id) {
+                    (void)parties.promote(details->leader, host_id);
+                }
+            }
+        }
+    }
     for (const auto &lapsed : parties.expire(now)) {
         if (in_lobby(s, lapsed.to)) notify(s, lapsed.to, PartyAction::withdrawn, lapsed.from, now);
         if (in_lobby(s, lapsed.from) && in_lobby(s, lapsed.to))

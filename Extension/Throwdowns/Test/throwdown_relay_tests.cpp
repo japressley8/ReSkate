@@ -1043,6 +1043,208 @@ void grouped_number_checks() {
     if (!(same("99999999999", INT_MAX, false) && same("-99999999999", INT_MIN, false) && same("999,999,999,999", INT_MAX, true)))
         throw std::runtime_error("A number out of range did not saturate");
 }
+void challenge_abandon_flow() {
+    // 1. Leader abandoning a coop challenge sends challenge_leave once (even without Local::quit,
+    // and not twice when Local::quit precedes Local::challenge_ended).
+    ThrowdownRelayInput in{me, {{leader, 3, "Lead", true, true}}, true, 78};
+    tick(in);
+    (void)throwdown_relay_challenge_players("Line", "Plot-014-Line-01");
+    ThrowdownLocalAction started{Local::challenge_started};
+    started.series = "Line"; started.challenge = "Plot-014-Line-01"; started.participants = {2, 0x303};
+    throwdown_relay_local(started);
+    auto out = tick(in);
+    check(out.size() == 1 && out[0].kind == Kind::challenge_start, "Abandon test: challenge did not start");
+    throwdown_relay_local({Local::challenge_ended});
+    out = tick(in);
+    check(out.size() == 1 && out[0].kind == Kind::challenge_leave,
+          "Ending a coop challenge without Local::quit did not send challenge_leave");
+
+    (void)throwdown_relay_challenge_players("Line", "Plot-014-Line-02");
+    ThrowdownLocalAction started2{Local::challenge_started};
+    started2.series = "Line"; started2.challenge = "Plot-014-Line-02"; started2.participants = {2, 0x303};
+    throwdown_relay_local(started2);
+    out = tick(in);
+    check(out.size() == 1 && out[0].kind == Kind::challenge_start, "Abandon test 2: challenge did not start");
+    throwdown_relay_local({Local::quit});
+    throwdown_relay_local({Local::challenge_ended});
+    out = tick(in);
+    const auto leaves = std::count_if(out.begin(), out.end(), [](const auto &m) { return m.kind == Kind::challenge_leave; });
+    check(leaves == 1, "Quitting then ending a coop challenge sent challenge_leave more than once");
+    end_session();
+
+    // 2. Local-loopback guest leaves its own copy via LeaveInProgressRequested (avoiding
+    // ForceDestroyCurrentEvent which hangs reward claiming); non-loopback guest only removes leader.
+    for (bool loopback : {true, false}) {
+        ThrowdownRelayInput gin{me, {{leader, 3, "Lead", true, true}}, true, 79};
+        gin.local_loopback = loopback;
+        tick(gin);
+        auto start = make(Kind::challenge_start, leader, 40 + (loopback ? 0 : 1));
+        start.series = "Line"; start.challenge = "Plot-014-Line-03"; start.order = {leader, me};
+        receive(leader, start);
+        tick(gin);
+        ThrowdownLocalAction gs{Local::challenge_started};
+        gs.series = "Line"; gs.challenge = "Plot-014-Line-03"; gs.participants = {2, 0x303};
+        throwdown_relay_local(gs);
+        tick(gin);
+        calls.clear();
+        receive(leader, make(Kind::challenge_leave, leader, start.id));
+        tick(gin);
+        const bool destroyed_local = std::any_of(calls.begin(), calls.end(), [](const auto &c) { return c.what == "destroy event" && c.id == 2; });
+        const bool left_local = std::any_of(calls.begin(), calls.end(), [](const auto &c) { return c.what == "challenge leave" && c.id == 2; });
+        const bool left_leader = std::any_of(calls.begin(), calls.end(), [](const auto &c) { return c.what == "challenge leave" && c.id == 0x303; });
+        if (loopback) {
+            check(left_local, "Loopback guest did not leave its copy with LeaveInProgressRequested");
+            check(!destroyed_local && !left_leader, "Loopback guest used ForceDestroyCurrentEvent or removed leader before leaving");
+        } else {
+            check(left_leader, "Non-loopback guest did not remove the departed leader from its coop challenge");
+            check(!destroyed_local && !left_local, "Non-loopback guest ended its own copy when the leader abandoned");
+        }
+        throwdown_relay_local({Local::challenge_ended});
+        tick(gin);
+        end_session();
+    }
+
+    // 3. Abandoning far from the celebration podium does not fabricate a beside-the-player offset.
+    {
+        ThrowdownRelayInput cin{me, {{leader, 3, "Lead", true, true}}, true, 80};
+        cin.position = std::array<float, 3>{481.f, 205.f, 1108.f};
+        tick(cin);
+        (void)throwdown_relay_challenge_players("Line", "Plot-014-Line-04");
+        ThrowdownLocalAction cs{Local::challenge_started};
+        cs.series = "Line"; cs.challenge = "Plot-014-Line-04"; cs.participants = {2, 0x303};
+        throwdown_relay_local(cs);
+        tick(cin);
+        ChallengeCelebration party{};
+        party.count = 2;
+        party.spots[0] = {1, 1, 1, 0, 0, 0, 0, 1, 4.f, -870.f, 77.f, 0};
+        party.spots[1] = {1, 1, 1, 0, 0, 0, 0, 1, 5.5f, -870.f, 77.f, 0};
+        test_celebration = party;
+        tick(cin);
+        throwdown_relay_local({Local::challenge_ended});
+        tick(cin);
+        std::this_thread::sleep_for(std::chrono::milliseconds(850));
+        tick(cin);
+        check(!throwdown_relay_celebration_offset(leader, {100.f, 20.f, 30.f}),
+              "Abandoned challenge placed the other player at a bogus celebration spot");
+        end_session();
+    }
+
+    // 4. Moving away after a real celebration ends clears the cached offset.
+    {
+        ThrowdownRelayInput cin{me, {{leader, 3, "Lead", true, true}}, true, 81};
+        cin.position = std::array<float, 3>{4.f, -869.f, 77.f};
+        tick(cin);
+        (void)throwdown_relay_challenge_players("Line", "Plot-014-Line-05");
+        ThrowdownLocalAction cs{Local::challenge_started};
+        cs.series = "Line"; cs.challenge = "Plot-014-Line-05"; cs.participants = {2, 0x303};
+        throwdown_relay_local(cs);
+        tick(cin);
+        ChallengeCelebration party{};
+        party.count = 2;
+        party.spots[0] = {1, 1, 1, 0, 0, 0, 0, 1, 4.f, -870.f, 77.f, 0};
+        party.spots[1] = {1, 1, 1, 0, 0, 0, 0, 1, 5.5f, -870.f, 77.f, 0};
+        test_celebration = party;
+        tick(cin);
+        std::this_thread::sleep_for(std::chrono::milliseconds(850));
+        tick(cin);
+        check(throwdown_relay_celebration_offset(leader, {100.f, 20.f, 30.f}).has_value(),
+              "Real celebration offset was missing");
+        throwdown_relay_local({Local::challenge_ended});
+        cin.position = std::array<float, 3>{50.f, -869.f, 77.f};
+        tick(cin);
+        check(!throwdown_relay_celebration_offset(leader, {100.f, 20.f, 30.f}),
+              "Celebration offset stayed active after moving away post-challenge");
+        end_session();
+    }
+
+    // 5. Loopback guest already in celebration ignores leader's challenge_leave.
+    {
+        ThrowdownRelayInput gin{me, {{leader, 3, "Lead", true, true}}, true, 82};
+        gin.local_loopback = true;
+        gin.position = std::array<float, 3>{4.f, -869.f, 77.f};
+        tick(gin);
+        auto start = make(Kind::challenge_start, leader, 42);
+        start.series = "Line"; start.challenge = "Plot-014-Line-06"; start.order = {leader, me};
+        receive(leader, start);
+        tick(gin);
+        ThrowdownLocalAction gs{Local::challenge_started};
+        gs.series = "Line"; gs.challenge = "Plot-014-Line-06"; gs.participants = {2, 0x303};
+        throwdown_relay_local(gs);
+        tick(gin);
+        ChallengeCelebration party{};
+        party.count = 2;
+        party.spots[0] = {1, 1, 1, 0, 0, 0, 0, 1, 4.f, -870.f, 77.f, 0};
+        party.spots[1] = {1, 1, 1, 0, 0, 0, 0, 1, 5.5f, -870.f, 77.f, 0};
+        test_celebration = party;
+        tick(gin);
+        calls.clear();
+        receive(leader, make(Kind::challenge_leave, leader, start.id));
+        tick(gin);
+        check(count("destroy event") == 0 && count("challenge leave") == 0,
+              "Loopback guest already in celebration acted on leader's challenge_leave");
+        throwdown_relay_local({Local::challenge_ended});
+        tick(gin);
+        end_session();
+    }
+
+    // 6. Entering celebration does not send challenge_leave early; on challenge_ended after a real
+    // celebration, loopback leader sends challenge_leave once so any non-celebrating guest exits
+    // cleanly, while non-loopback leader does not.
+    for (bool loopback : {true, false}) {
+        ThrowdownRelayInput lin{me, {{leader, 3, "Lead", true, true}}, true, 83 + (loopback ? 0u : 1u)};
+        lin.local_loopback = loopback;
+        lin.position = std::array<float, 3>{4.f, -869.f, 77.f};
+        tick(lin);
+        (void)throwdown_relay_challenge_players("Line", "Plot-014-Line-07");
+        ThrowdownLocalAction ls{Local::challenge_started};
+        ls.series = "Line"; ls.challenge = "Plot-014-Line-07"; ls.participants = {2, 0x303};
+        throwdown_relay_local(ls);
+        tick(lin);
+        ChallengeCelebration party{};
+        party.count = 2;
+        party.spots[0] = {1, 1, 1, 0, 0, 0, 0, 1, 4.f, -870.f, 77.f, 0};
+        party.spots[1] = {1, 1, 1, 0, 0, 0, 0, 1, 5.5f, -870.f, 77.f, 0};
+        test_celebration = party;
+        tick(lin);
+        std::this_thread::sleep_for(std::chrono::milliseconds(850));
+        auto out1 = tick(lin);
+        const auto leaves1 = std::count_if(out1.begin(), out1.end(), [](const auto &m) { return m.kind == Kind::challenge_leave; });
+        check(leaves1 == 0, "Entering celebration unexpectedly sent challenge_leave");
+        throwdown_relay_local({Local::challenge_ended});
+        auto out2 = tick(lin);
+        const auto leaves2 = std::count_if(out2.begin(), out2.end(), [](const auto &m) { return m.kind == Kind::challenge_leave; });
+        check(leaves2 == (loopback ? 1 : 0),
+              loopback ? "Loopback leader ending after celebration did not send challenge_leave once"
+                       : "Non-loopback leader ending after a real celebration unexpectedly sent challenge_leave");
+        end_session();
+    }
+
+    // 7. Solo celebration (count == 1) does not place a departed participant at (0, 0, 0).
+    {
+        ThrowdownRelayInput sin{me, {{leader, 3, "Lead", true, true}}, true, 85};
+        sin.position = std::array<float, 3>{4.f, -869.f, 77.f};
+        tick(sin);
+        (void)throwdown_relay_challenge_players("Line", "Plot-014-Line-08");
+        ThrowdownLocalAction ss{Local::challenge_started};
+        ss.series = "Line"; ss.challenge = "Plot-014-Line-08"; ss.participants = {2, 0x303};
+        throwdown_relay_local(ss);
+        tick(sin);
+        ChallengeCelebration party{};
+        party.count = 1;
+        party.spots[0] = {1, 1, 1, 0, 0, 0, 0, 1, 4.f, -870.f, 77.f, 0};
+        party.spots[1] = {1, 1, 1, 0, 0, 0, 0, 1, 0.f, 0.f, 0.f, 0};
+        test_celebration = party;
+        tick(sin);
+        std::this_thread::sleep_for(std::chrono::milliseconds(850));
+        tick(sin);
+        check(!throwdown_relay_celebration_offset(leader, {100.f, 20.f, 30.f}),
+              "Solo celebration placed a departed participant at (0, 0, 0)");
+        throwdown_relay_local({Local::challenge_ended});
+        tick(sin);
+        end_session();
+    }
+}
+
 int main() {
     try {
         native_queue_banner_lifetime();
@@ -1055,6 +1257,7 @@ int main() {
         skate_flow();
         alone_flow();
         challenge_flow();
+        challenge_abandon_flow();
         beacon_flow();
         level_change_flow();
         plugin_host_flow();

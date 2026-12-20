@@ -1,5 +1,8 @@
 #include "session_internal.h"
+#include "Engine/Core/Log/logging.h"
 #include "Engine/Core/Platform/path_text.h"
+#include "Extension/Splitscreen/splitscreen_model.h"
+#include "Extension/Splitscreen/splitscreen_service.h"
 #include "Extension/Multiplayer/Steam/steam_social.h"
 #include "Extension/Multiplayer/Hud/native_indicators.h"
 #include "Extension/Multiplayer/Hud/native_player_ui.h"
@@ -682,6 +685,14 @@ bool own_mark_command(std::string_view action) {
 bool queue_command(std::string_view action, std::string_view argument, std::string_view password) {
     const bool stop_loopback = (action == "stop" && session().transport.is_local_loopback());
     if (launcher::offline_mode() && !own_mark_command(action) && !stop_loopback) return false;
+    const auto active_guests = splitscreen::active_guest_count();
+    const bool is_guest = splitscreen::is_guest();
+    if (!splitscreen::is_session_command_allowed(action, argument, active_guests, is_guest)) {
+        logging::log(logging::Level::warning, logging::Channel::network,
+            "[Splitscreen] Rejected queued external session action '{}' while splitscreen is active (guests={}, is_guest={})",
+            action, active_guests, is_guest);
+        return false;
+    }
     if ((action != "host" && action != "host-config" && action != "join" && action != "rejoin" && action != "join-lobby" && action != "join-friend-lobby" && action != "stop" && action != "stop-map-fetch" &&
          action != "distances" && action != "object-placement" && action != "object-limit" && action != "kick" && action != "clear-objects" &&
          action != "nametags" && action != "chat-visible" && action != "chat-filter" &&
@@ -727,6 +738,17 @@ std::string command(std::string_view action, std::string_view argument, std::str
     const bool stop_loopback = (action == "stop" && session().transport.is_local_loopback());
     if (launcher::offline_mode() && !own_mark_command(action) && !stop_loopback)
         return "Multiplayer is unavailable in offline mode. Start Steam and relaunch ReSkate.";
+    const auto active_guests = splitscreen::active_guest_count();
+    const bool is_guest = splitscreen::is_guest();
+    if (!splitscreen::is_session_command_allowed(action, argument, active_guests, is_guest)) {
+        logging::log(logging::Level::warning, logging::Channel::network,
+            "[Splitscreen] Blocked external session command '{}' while splitscreen is active (guests={}, is_guest={})",
+            action, active_guests, is_guest);
+        auto &s = session();
+        s.status = std::string(splitscreen::kExternalSessionBlockedMessage);
+        publish(s);
+        return s.status;
+    }
     const bool configured_host = action == "host-config";
     if (configured_host) action = "host";
     PrivateRequest input;

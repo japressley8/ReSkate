@@ -415,6 +415,7 @@ void relay_throwdowns(Session &s, bool in_world, const NativeFrame* /*offline_sk
     }
     input.world = in_session ? s.map * 0x100000001b3ULL ^ s.world : 0;
     input.in_world = in_world;
+    input.local_loopback = s.transport.is_local_loopback();
     // Coop challenges invite players near the local skater (and place the celebration).
     const auto me = in_session && in_world ? s.local_root : std::nullopt;
     input.position = me ? std::optional(me->position) : std::nullopt;
@@ -426,7 +427,7 @@ void relay_throwdowns(Session &s, bool in_world, const NativeFrame* /*offline_sk
                  (other->position[1] - me->position[1]) * (other->position[1] - me->position[1]) +
                  (other->position[2] - me->position[2]) * (other->position[2] - me->position[2]);
         peer.position = other ? std::optional(other->position) : std::nullopt;
-        peer.nearby = d2 < 60.f * 60.f;
+        peer.nearby = input.local_loopback || d2 < 60.f * 60.f;
         peer.party = party_member(s, peer.id);
     }
     if (names) {

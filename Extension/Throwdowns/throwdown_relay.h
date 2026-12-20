@@ -39,6 +39,10 @@ struct ThrowdownRelayInput {
     // their mods change scoring or physics: their linked throwdown or coop challenge ends for them (the
     // others already dropped them), and no new one links.
     bool barred{};
+    // Only a local-practice copy sets this. Never a network roster.
+    bool local_only{};
+    // Local splitscreen loopback session: leader abandoning a coop challenge ends guests' copies too.
+    bool local_loopback{};
 };
 // Multiplayer session tick (game thread). Returns the encoded messages to send to
 // every other player.

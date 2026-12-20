@@ -8,6 +8,7 @@
 #include "Extension/Customization/item_browser.h"
 #include "Extension/UI/NativeMenu/native_menu.h"
 #include "Extension/Scripting/lua_startup.h"
+#include "Extension/Rendering/graphics_labels.h"
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
@@ -139,9 +140,25 @@ LRESULT CALLBACK identify_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         sub_rect.bottom = 176;
         DrawTextW(hdc, title_buf, -1, &sub_rect, DT_CENTER | DT_SINGLELINE | DT_VCENTER);
 
+        const bool hdr_on = is_monitor_hdr_enabled(mon_idx);
+        const bool win_hdr_on = is_monitor_windows_hdr_enabled(mon_idx);
+        SetTextColor(hdc, hdr_on ? RGB(90, 235, 150) : RGB(165, 175, 190));
+        HFONT hdr_font = CreateFontW(20, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+            CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Arial");
+        SelectObject(hdc, hdr_font);
+
+        const std::wstring hdr_line = std::format(L"Splitscreen HDR: {}  |  Windows HDR: {}",
+            hdr_on ? L"ON" : L"OFF", win_hdr_on ? L"ON" : L"OFF");
+        RECT hdr_rect = r;
+        hdr_rect.top = 166;
+        hdr_rect.bottom = 212;
+        DrawTextW(hdc, hdr_line.c_str(), -1, &hdr_rect, DT_CENTER | DT_SINGLELINE | DT_VCENTER);
+
         SelectObject(hdc, old_font);
         DeleteObject(big_font);
         DeleteObject(sub_font);
+        DeleteObject(hdr_font);
         EndPaint(hwnd, &ps);
         return 0;
     }

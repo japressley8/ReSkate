@@ -247,6 +247,9 @@ int main(int argc, char** argv) {
         graphics::save(again, {{"HDR", true}}, root / "backup");
         check(read_file(root / "backup" / "123" / "8e3010f" / "DATA") == first.data, "backup kept from the first change");
         check(graphics::load(root / "missing").folders.empty(), "no saves is not an error");
+        const auto direct = graphics::load(root / "data" / "123" / "title" / "8e3010f");
+        check(direct.folders.size() == 1 && direct.folders[0] == root / "data" / "123" / "title" / "8e3010f",
+              "load accepts a container directory directly");
         fs::remove_all(root);
     }
     // Real containers: read, rewrite with the same options, expect the same bytes.
