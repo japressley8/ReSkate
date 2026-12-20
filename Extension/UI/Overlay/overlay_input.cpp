@@ -5,6 +5,9 @@
 #include "input_capture.h"
 #include "playstation_input.h"
 #include "cursor.h"
+#include "Extension/Splitscreen/splitscreen_service.h"
+#include "Extension/Splitscreen/splitscreen_press_latch.h"
+#include <chrono>
 #include "Extension/Throwdowns/throwdown_kit.h"
 #include "Engine/Game/Input/owned_menu_input.h"
 #include "Extension/Input/native_menu_observation.h"
@@ -113,6 +116,17 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wp, LPARAM lp) {
             if (message == WM_NCDESTROY) found->second.installed = false;
         }
     }
+
+    if (dingosdk::splitscreen::is_unfocused_render_enabled()) {
+        if (message == WM_ACTIVATE && LOWORD(wp) == WA_INACTIVE) return 0;
+        if (message == WM_ACTIVATEAPP && wp == FALSE) return 0;
+        if (message == WM_NCACTIVATE && wp == FALSE) return TRUE;
+        if (message == WM_KILLFOCUS) {
+            s.raw_mouse_buttons.store(0);
+            return 0;
+        }
+        if (message == WM_MOUSEACTIVATE) return MA_ACTIVATE;
+    }
     // Mouse movement and raw input arrive up to thousands of times a second, and
     // whether the overlay owns the pointer costs window-manager calls (the
     // foreground check). Nothing this procedure does with those messages changes
@@ -134,6 +148,11 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wp, LPARAM lp) {
                         : DefWindowProcW(window, message, wp, lp);
     // The player closing the game: it is ended if it does not finish by itself.
     dingosdk::exit_watch::note_window_message(window, message, wp);
+    if (message == WM_CLOSE || message == WM_DESTROY ||
+        (message == WM_SYSCOMMAND && (wp & 0xfff0) == SC_CLOSE) ||
+        (message == WM_ENDSESSION && wp)) {
+        dingosdk::splitscreen::on_window_closing();
+    }
     struct ReleaseOnOpen {
         HWND window; WNDPROC previous; bool was_visible;
         ~ReleaseOnOpen() {
@@ -146,8 +165,10 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wp, LPARAM lp) {
         HRAWINPUT saved{noted_raw_input};
         ~NotedRawInput() { noted_raw_input = saved; }
     } noted_raw_input_scope;
-    if (message == WM_ACTIVATEAPP || message == WM_ACTIVATE || message == WM_KILLFOCUS || message == WM_SETFOCUS)
-        log_focus_change(window, message, wp, lp);
+    if (message == WM_ACTIVATEAPP || message == WM_ACTIVATE || message == WM_KILLFOCUS || message == WM_SETFOCUS) {
+        if (!dingosdk::splitscreen::is_unfocused_render_enabled())
+            log_focus_change(window, message, wp, lp);
+    }
     if ((message >= WM_KEYFIRST && message <= WM_KEYLAST && message != WM_CHAR) ||
         (message >= WM_MOUSEFIRST && message <= WM_MOUSELAST))
         note_input_message(message, wp);
@@ -434,6 +455,18 @@ void request_xinput_probe(XInputSlots& slots) {
     }
     if (const auto wake = slots.wake.load()) SetEvent(wake);
 }
+DWORD splitscreen_menu_pad(bool& enforce_isolation) {
+    enforce_isolation = false;
+    if (dingosdk::splitscreen::is_guest()) {
+        enforce_isolation = true;
+        return dingosdk::splitscreen::get_player_pad(dingosdk::splitscreen::guest_slot());
+    }
+    if (dingosdk::splitscreen::is_enabled() || dingosdk::splitscreen::is_splitscreen_active()) {
+        enforce_isolation = true;
+        return dingosdk::splitscreen::get_player_pad(0);
+    }
+    return XUSER_MAX_COUNT;
+}
 ControllerSample read_controller_sample() {
     OverlayInputAccess access; // Binding capture needs the real controller while the menu is open.
     const auto get_state = xinput_get_state();
@@ -443,11 +476,19 @@ ControllerSample read_controller_sample() {
     auto& slots = xinput_slots();
     if (get_state) request_xinput_probe(slots);
     const auto connected_slots = slots.connected.load();
+
+    bool enforce_isolation = false;
+    const DWORD isolate_slot = splitscreen_menu_pad(enforce_isolation);
+    if (enforce_isolation && isolate_slot >= XUSER_MAX_COUNT) {
+        return {};
+    }
+
     unsigned connected = 0;
     ControllerSample result;
     for (DWORD slot = 0; get_state && slot < XUSER_MAX_COUNT; ++slot) {
+        if (isolate_slot < XUSER_MAX_COUNT && slot != isolate_slot) continue;
         const unsigned bit = 1u << slot;
-        if (!(connected_slots & bit)) continue;
+        if (isolate_slot == XUSER_MAX_COUNT && !(connected_slots & bit)) continue;
         XINPUT_STATE sample{};
         if (get_state(slot, &sample) != ERROR_SUCCESS) { slots.connected.fetch_and(~bit); continue; }
         connected |= bit;
@@ -482,6 +523,58 @@ ControllerSample read_controller_sample() {
     result.device = 0x100u + (playstation.generation & 0xffffffu);
     return result;
 }
+struct MenuPressLatch {
+    dingosdk::splitscreen::PressLatchSource source;
+    std::atomic<ULONGLONG> wanted{};
+    std::atomic<bool> started{};
+};
+MenuPressLatch& menu_press_latch() { static auto* value = new MenuPressLatch; return *value; }
+std::uint64_t latch_now_ms() {
+    return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count());
+}
+std::uint32_t latch_buttons(const XINPUT_GAMEPAD& pad) {
+    std::uint32_t buttons = pad.wButtons;
+    if (pad.bLeftTrigger > XINPUT_GAMEPAD_TRIGGER_THRESHOLD) buttons |= 0x10000;
+    if (pad.bRightTrigger > XINPUT_GAMEPAD_TRIGGER_THRESHOLD) buttons |= 0x20000;
+    return buttons;
+}
+DWORD WINAPI sample_menu_presses(void*) noexcept {
+    auto& latch = menu_press_latch();
+    const auto get_state = xinput_get_state();
+    const HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+    for (;;) {
+        bool enforce = false;
+        const DWORD slot = GetTickCount64() - latch.wanted.load(std::memory_order_relaxed) <= 1000
+            ? splitscreen_menu_pad(enforce) : XUSER_MAX_COUNT;
+        XINPUT_STATE sample{};
+        DWORD result = ERROR_DEVICE_NOT_CONNECTED;
+        if (enforce && slot < XUSER_MAX_COUNT && get_state) {
+            OverlayInputAccess access;
+            result = get_state(slot, &sample);
+        }
+        if (result != ERROR_SUCCESS) {
+            latch.source.reset();
+            Sleep(50);
+            continue;
+        }
+        latch.source.sample(latch_buttons(sample.Gamepad));
+        LARGE_INTEGER due{};
+        due.QuadPart = -4 * 10000;
+        if (timer && SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE)) WaitForSingleObject(timer, INFINITE);
+        else Sleep(4);
+    }
+}
+std::uint32_t latch_menu_presses(std::uint32_t buttons) {
+    auto& latch = menu_press_latch();
+    latch.wanted.store(GetTickCount64(), std::memory_order_relaxed);
+    if (!latch.started.load(std::memory_order_relaxed) && !latch.started.exchange(true)) {
+        if (const auto thread = CreateThread(nullptr, 0, sample_menu_presses, nullptr, 0, nullptr)) CloseHandle(thread);
+        else latch.started.store(false);
+    }
+    thread_local dingosdk::splitscreen::PressLatchReader reader;
+    return reader.apply(buttons, latch.source, latch_now_ms());
+}
 dingosdk::overlay::FlightInput read_player_flight_controller() {
     const auto sample = read_controller_sample();
     if (!sample.device) return {};
@@ -507,7 +600,11 @@ std::uint64_t controls_touched_at() noexcept { return detail::controls_at.load(s
 void note_joystick(std::uint32_t buttons, const std::array<float, 6>& axes) noexcept { detail::note_pad(5, buttons, axes); }
 int first_xinput_slot() noexcept {
     const auto slots = xinput_slots().connected.load();
-    for (int i = 0; i < XUSER_MAX_COUNT; ++i) if (slots & (1u << i)) return i;
+    for (int i = 0; i < XUSER_MAX_COUNT; ++i) {
+        DWORD physical = static_cast<DWORD>(i);
+        if (!dingosdk::splitscreen::remap_pad_slot(static_cast<DWORD>(i), physical)) continue;
+        if (slots & (1u << physical)) return i;
+    }
     return -1;
 }
 bool set_controller_rumble(int slot, float low, float high) noexcept {
@@ -535,10 +632,13 @@ Gamepad read_gamepad(int controller) {
     detail::OverlayInputAccess access;
     auto sample = controller < 0 ? read_controller_sample() : ControllerSample{};
     if (controller >= 0 && controller < 4) {
-        XINPUT_STATE raw{};
-        const auto get = xinput_get_state();
-        if (get && get(static_cast<DWORD>(controller), &raw) == ERROR_SUCCESS) {
-            sample.pad = raw.Gamepad; sample.device = 1u << controller;
+        DWORD physical = static_cast<DWORD>(controller);
+        if (dingosdk::splitscreen::remap_pad_slot(static_cast<DWORD>(controller), physical)) {
+            XINPUT_STATE raw{};
+            const auto get = xinput_get_state();
+            if (get && get(physical, &raw) == ERROR_SUCCESS) {
+                sample.pad = raw.Gamepad; sample.device = 1u << controller;
+            }
         }
     } else if (controller == 4) {
         const auto ps = read_playstation_pads();
@@ -648,6 +748,10 @@ extern "C" void DingoSDKOverlayReadControllerInput(dingosdk::ControllerInput* ou
     output->buttons = pad.wButtons & dingosdk::controller_button_mask;
     if (pad.bLeftTrigger > XINPUT_GAMEPAD_TRIGGER_THRESHOLD) output->buttons |= 0x10000;
     if (pad.bRightTrigger > XINPUT_GAMEPAD_TRIGGER_THRESHOLD) output->buttons |= 0x20000;
+    if (allow_menu && (dingosdk::splitscreen::is_guest() || dingosdk::splitscreen::is_enabled() ||
+                       dingosdk::splitscreen::is_splitscreen_active())) {
+        output->buttons = latch_menu_presses(output->buttons) & (dingosdk::controller_button_mask | 0x30000u);
+    }
 }
 
 // Raw mouse packets arrived recently enough to trust the tracked buttons.
@@ -665,7 +769,7 @@ bool read_mouse_look(MouseLook& output, bool hold) noexcept {
     const long x = s.look_mouse_x.exchange(0), y = s.look_mouse_y.exchange(0);
     const long wheel_raw = s.look_wheel_raw.exchange(0), wheel_message = s.look_wheel_message.exchange(0);
     const HWND window = s.window.load();
-    if (!window || s.stop.load() || s.failed.load() || interactive_visible(s) || !game_window_foreground(window)) return false;
+    if (!window || s.stop.load() || s.failed.load() || interactive_visible(s) || dingosdk::splitscreen::is_guest() || !game_window_foreground(window)) return false;
     output.x = x;
     output.y = y;
     // Skate hands the mouse over in two ways, by the input it thinks the player uses. On a controller

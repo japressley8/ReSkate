@@ -3,6 +3,8 @@
 #include "input_capture.h"
 #include "Engine/Core/Log/logging.h"
 #include "Engine/Game/Input/controller_bindings.h"
+#include "Extension/Splitscreen/splitscreen_service.h"
+#include "Extension/Splitscreen/splitscreen_press_latch.h"
 #include <array>
 #include <cfloat>
 #include <climits>
@@ -15,6 +17,7 @@ namespace dingosdk::overlay::detail {
 namespace {
 bool query_foreground(HWND window) {
     if (!window || !IsWindow(window)) return false;
+    if (dingosdk::splitscreen::is_unfocused_render_enabled()) return true;
     const auto root = GetAncestor(window, GA_ROOT);
     return GetForegroundWindow() == (root ? root : window) && !IsIconic(root ? root : window);
 }
@@ -99,6 +102,7 @@ bool recent_sample(HWND window) noexcept {
 } // namespace
 
 bool game_window_foreground(HWND window) {
+    if (dingosdk::splitscreen::is_unfocused_render_enabled()) return true;
     if (recent_sample(window)) return desktop().foreground.load(std::memory_order_relaxed);
     return query_foreground(window); // (before the first sample, or with the sampler stopped)
 }
@@ -166,6 +170,7 @@ void sync_menu_cursor(bool release) {
 }
 
 BOOL WINAPI clip_cursor(const RECT* rectangle) {
+    if (dingosdk::splitscreen::guest_blocks_cursor_mutation(dingosdk::splitscreen::is_guest())) return TRUE;
     auto& s = state();
     std::lock_guard lock(s.cursor_mutex);
     const auto native = original<ClipCursorFn>(s.clip_cursor);
@@ -185,6 +190,7 @@ BOOL WINAPI clip_cursor(const RECT* rectangle) {
 }
 
 BOOL WINAPI set_cursor_pos(int x, int y) {
+    if (dingosdk::splitscreen::guest_blocks_cursor_mutation(dingosdk::splitscreen::is_guest())) return TRUE;
     if (block_polled_input()) return TRUE;
     return original<SetCursorPosFn>(state().set_cursor_pos)(x, y);
 }

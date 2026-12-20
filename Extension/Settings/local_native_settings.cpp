@@ -1,4 +1,5 @@
 #include "Engine/Core/Log/logging.h"
+#include "Engine/Core/Platform/splitscreen_paths.h"
 #include "Extension/Profile/runtime_internal.h"
 #include "local_native_settings.h"
 #include "Engine/Game/Build/addresses.h"
@@ -115,18 +116,34 @@ bool per_device_group(std::uintptr_t group) {
 }
 // Runs on every get of an option outside the cloud groups: the key is compared first, and
 // only a key from the table costs anything more.
-void apply_own_default(std::uintptr_t group, const char* key, const NativeSettingValue* result) {
+void apply_own_default(std::uintptr_t group, const char* key, const NativeSettingValue*& result) {
     char text[64];
     const auto length = memory::peek_cstring(reinterpret_cast<std::uintptr_t>(key), text, sizeof(text));
     if (length <= 0) return;
     const std::string_view name(text, static_cast<std::size_t>(length));
+    static const bool is_guest = splitscreen_paths::is_guest_process();
+    if (is_guest && name == "StoredGlobalAudioVO_V2" && per_device_group(group)) {
+        NativeSettingValue native{};
+        const auto current = native_setting_json(result);
+        if (current && current->is_number_integer() && current->get<std::int64_t>() != 0 &&
+            memory::peek(reinterpret_cast<std::uintptr_t>(result), native)) {
+            if (restore_native_setting(group, key, native.type, dingosdk::Json(std::int32_t{0}))) {
+                result = native_settings().get(group, key);
+            }
+        }
+        return;
+    }
     for (const auto& own : own_defaults) {
         if (name != own.key) continue;
-        if (!per_device_group(group) || local_preference(own.applied).value_or(false)) return;
+        if (!per_device_group(group) || (!is_guest && local_preference(own.applied).value_or(false))) return;
         NativeSettingValue native{};
         const auto current = native_setting_json(result);
         if (!current || !current->is_boolean() || !memory::peek(reinterpret_cast<std::uintptr_t>(result), native)) return;
-        if (current->get<bool>() != own.value && !restore_native_scalar<bool>(group, key, native.type, dingosdk::Json(own.value))) return;
+        if (current->get<bool>() != own.value) {
+            if (!restore_native_scalar<bool>(group, key, native.type, dingosdk::Json(own.value))) return;
+            result = native_settings().get(group, key);
+        }
+        if (local_preference(own.applied).value_or(false)) return;
         set_local_preference(own.applied, true);
         dingosdk::logging::event(dingosdk::logging::Channel::settings,
             dingosdk::Json{{"event", "local_native_default_applied"}, {"key", std::string(own.key)}, {"value", own.value}}.dump().c_str());
@@ -152,6 +169,29 @@ bool replace_camera_height(const char* key, std::uintptr_t type, const NativeSet
         !memory::peek(reinterpret_cast<std::uintptr_t>(native.data), byte) || byte > 1) return false;
     high = listener(byte != 0);
     return high != (byte != 0);
+}
+
+bool block_guest_party_narration(const char* key, std::uintptr_t type, bool& forced) noexcept {
+    static const bool is_guest = splitscreen_paths::is_guest_process();
+    if (!is_guest || type != local_runtime().base + native_types::native_bool) return false;
+    constexpr std::string_view narration_key = "Accessibility_Party_Menu_Narration";
+    char text[narration_key.size() + 1];
+    if (memory::peek_cstring(reinterpret_cast<std::uintptr_t>(key), text, sizeof(text)) !=
+            static_cast<std::ptrdiff_t>(narration_key.size()) || narration_key != text) return false;
+    forced = false;
+    return true;
+}
+
+bool block_guest_voice_over(const char* key, std::uintptr_t type, std::int32_t& forced) noexcept {
+    static const bool is_guest = splitscreen_paths::is_guest_process();
+    const auto base = local_runtime().base;
+    if (!is_guest || (type != base + native_types::native_int32 && type != base + native_types::native_uint32)) return false;
+    constexpr std::string_view vo_key = "StoredGlobalAudioVO_V2";
+    char text[vo_key.size() + 1];
+    if (memory::peek_cstring(reinterpret_cast<std::uintptr_t>(key), text, sizeof(text)) !=
+            static_cast<std::ptrdiff_t>(vo_key.size()) || vo_key != text) return false;
+    forced = 0;
+    return true;
 }
 }
 
@@ -207,9 +247,12 @@ const NativeSettingValue* native_setting_get(std::uintptr_t group, const char* k
 
 bool native_setting_set(std::uintptr_t group, const char* key, std::uintptr_t type, const NativeSettingValue* value) {
     bool high{};
-    const NativeSettingValue kept{type, &high};
-    // The original setter clones the boxed value, so `kept` only needs to outlive the call.
-    if (replace_camera_height(key, type, value, high)) value = &kept;
+    std::int32_t forced_vo{};
+    const NativeSettingValue kept_bool{type, &high};
+    const NativeSettingValue kept_vo{type, &forced_vo};
+    // The original setter clones the boxed value, so `kept_*` only needs to outlive the call.
+    if (replace_camera_height(key, type, value, high) || block_guest_party_narration(key, type, high)) value = &kept_bool;
+    else if (block_guest_voice_over(key, type, forced_vo)) value = &kept_vo;
     const bool changed = native_settings().set(group, key, type, value);
     PreserveError preserve;
     try {

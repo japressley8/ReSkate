@@ -1,5 +1,6 @@
 #include "mod_catalog.h"
 #include "Engine/Core/Platform/path_text.h"
+#include "Engine/Core/Platform/splitscreen_paths.h"
 #include "Engine/Core/Platform/user_data_paths.h"
 #include "builtin_packs.h"
 
@@ -816,7 +817,23 @@ Catalog load_catalog(const std::filesystem::path& data_root, const MergeObserver
 }
 
 const Catalog& catalog(const MergeObserver& observe) noexcept {
-    static const Catalog value = load_catalog(engine_data_root(), observe);
+    static const Catalog value = [&]() {
+        // Host already owns and mounts Mods\.reskate\ (and a live merge deletes its stamp);
+        // guests must reuse it read-only instead of rebuilding while Host holds .cas files open.
+        if (splitscreen_paths::is_guest_process()) {
+            auto loaded = load_catalog(engine_data_root(), {}, false);
+            if (loaded.present && loaded.issue.empty()) {
+                std::error_code error;
+                if (fs::is_regular_file(loaded.root / generated_folder / L"layout.toc", error) && !error) {
+                    loaded.merged = true;
+                    loaded.notes.push_back(
+                        "Splitscreen guest reusing host's merged mod patch without rebuilding.");
+                }
+            }
+            return loaded;
+        }
+        return load_catalog(engine_data_root(), observe);
+    }();
     return value;
 }
 
