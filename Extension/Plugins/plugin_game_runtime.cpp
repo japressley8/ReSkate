@@ -3114,6 +3114,14 @@ public:
         dingosdk::splitscreen::set_audio_inverted(inverted);
     }
     bool splitscreen_is_audio_inverted() override { return dingosdk::splitscreen::is_audio_inverted(); }
+    SplitscreenFrameWorkStats graphics_get_frame_work_ms() override {
+        const auto stats = dingosdk::splitscreen::get_frame_work_stats();
+        return {stats.avg_ms, stats.p99_ms, stats.valid};
+    }
+    SplitscreenFrameWorkStats graphics_get_frame_present_ms() override {
+        const auto stats = dingosdk::splitscreen::get_frame_present_stats();
+        return {stats.avg_ms, stats.p99_ms, stats.valid};
+    }
     SplitscreenMapSwitchStatus splitscreen_get_map_switch_status() override {
         const auto st = dingosdk::splitscreen::get_map_switch_status();
         return {st.active, st.active_slot, st.map_label};

@@ -1,5 +1,6 @@
 #include "splitscreen_internal.h"
 #include "splitscreen_model.h"
+#include "splitscreen_pacer_model.h"
 #include "splitscreen_service.h"
 #include "Extension/World/loading_screen.h"
 #include "Engine/Core/Log/logging.h"
@@ -39,6 +40,11 @@ std::atomic<std::uint32_t> g_active_guest_count{0};
 std::atomic<AudioMode> g_audio_mode{AudioMode::full_both};
 std::atomic<bool> g_shared_monitor_tile{false};
 std::atomic<bool> g_show_fps{false};
+std::atomic<std::uint32_t> g_pacer_target_fps_x100{6000u};
+std::atomic<std::uint32_t> g_pacer_effective_fps_x100{6000u};
+std::atomic<std::uint32_t> g_pacer_slot_ordinal{0u};
+std::atomic<std::uint32_t> g_pacer_active_players{1u};
+std::atomic<std::int64_t> g_pacer_epoch_qpc{0};
 
 ServiceContext& ctx() noexcept {
     static ServiceContext instance;
@@ -63,6 +69,23 @@ void sync_atomics(const ServiceContext& c) noexcept {
     g_splitscreen_active.store(is_ss, std::memory_order_relaxed);
     g_active_guest_count.store(static_cast<std::uint32_t>(active_guest_count(c)), std::memory_order_relaxed);
     g_audio_mode.store(c.audio_mode, std::memory_order_relaxed);
+
+    const double target_fps = parse_pacer_target_fps(c.target_framerate);
+    const std::uint32_t target_x100 = (target_fps > 0.0)
+        ? static_cast<std::uint32_t>(target_fps * 100.0 + 0.5)
+        : 0u;
+    g_pacer_target_fps_x100.store(target_x100, std::memory_order_relaxed);
+    if (!is_ss) {
+        g_pacer_effective_fps_x100.store(target_x100, std::memory_order_relaxed);
+    }
+
+    const auto pacer_assign = compute_pacer_slot_assignment(
+        active_players_mask(c), c.is_guest ? c.guest_slot : 0u);
+    g_pacer_slot_ordinal.store(pacer_assign.slot_ordinal, std::memory_order_relaxed);
+    g_pacer_active_players.store(pacer_assign.active_players, std::memory_order_relaxed);
+    if (c.ipc_state && c.ipc_state->pacer_epoch_qpc != 0) {
+        g_pacer_epoch_qpc.store(c.ipc_state->pacer_epoch_qpc, std::memory_order_relaxed);
+    }
 
     bool shared_tile = false;
     if (is_ss) {
@@ -155,6 +178,10 @@ void ensure_host_resources_locked(ServiceContext& c) noexcept {
             c.ipc_state->host_monitor_index = c.host_monitor_index;
             c.ipc_state->show_fps = c.show_fps;
             c.ipc_state->splitscreen_profile_active = c.splitscreen_profile_active;
+            LARGE_INTEGER pacer_epoch{};
+            QueryPerformanceCounter(&pacer_epoch);
+            c.ipc_state->pacer_epoch_qpc = pacer_epoch.QuadPart;
+            g_pacer_epoch_qpc.store(pacer_epoch.QuadPart, std::memory_order_relaxed);
             strncpy_s(c.ipc_state->graphics_preset, c.graphics_preset.c_str(), sizeof(c.ipc_state->graphics_preset) - 1);
             strncpy_s(c.ipc_state->target_framerate, c.target_framerate.c_str(), sizeof(c.ipc_state->target_framerate) - 1);
             strncpy_s(c.ipc_state->options_str, c.options_str.c_str(), sizeof(c.ipc_state->options_str) - 1);

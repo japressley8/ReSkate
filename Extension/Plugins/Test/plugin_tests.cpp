@@ -1877,6 +1877,8 @@ struct FakeGame final : Game {
     }
     bool graphics_is_splitscreen_profile_active() override { return gfx_profile_active; }
     void graphics_set_splitscreen_profile_active(bool active) override { gfx_profile_active = active; }
+    SplitscreenFrameWorkStats graphics_get_frame_work_ms() override { return {12.5f, 18.25f, true}; }
+    SplitscreenFrameWorkStats graphics_get_frame_present_ms() override { return {16.5f, 22.75f, true}; }
     bool ss_enabled{};
     bool ss_verbose{};
     bool ss_rumble{true};
@@ -9560,6 +9562,10 @@ void plugins_use_graphics_api_only_with_permission() {
             assert(not pcall(reskate.graphics.set_monitor_hdr_enabled, -1, true))
             reskate.graphics.set_splitscreen_profile_active(true)
             assert(reskate.graphics.is_splitscreen_profile_active() == true)
+            local w_avg, w_p99 = reskate.graphics.get_frame_work_ms()
+            assert(w_avg == 12.5 and w_p99 == 18.25)
+            local p_avg, p_p99 = reskate.graphics.get_frame_present_ms()
+            assert(p_avg == 16.5 and p_p99 == 22.75)
             reskate.log("gfx ok")
         )", R"("graphics")"),
         script("gfx-denied", R"(
@@ -9579,6 +9585,8 @@ void plugins_use_graphics_api_only_with_permission() {
             assert(not pcall(reskate.graphics.set_monitor_hdr_enabled, 0, true))
             assert(not pcall(reskate.graphics.is_splitscreen_profile_active))
             assert(not pcall(reskate.graphics.set_splitscreen_profile_active, true))
+            assert(not pcall(reskate.graphics.get_frame_work_ms))
+            assert(not pcall(reskate.graphics.get_frame_present_ms))
             reskate.log("gfx denied")
         )", R"("chat.local")")
     });

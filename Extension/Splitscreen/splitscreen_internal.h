@@ -169,6 +169,11 @@ extern std::atomic<std::uint32_t> g_active_guest_count;
 extern std::atomic<AudioMode> g_audio_mode;
 extern std::atomic<bool> g_shared_monitor_tile;
 extern std::atomic<bool> g_show_fps;
+extern std::atomic<std::uint32_t> g_pacer_target_fps_x100;
+extern std::atomic<std::uint32_t> g_pacer_effective_fps_x100;
+extern std::atomic<std::uint32_t> g_pacer_slot_ordinal;
+extern std::atomic<std::uint32_t> g_pacer_active_players;
+extern std::atomic<std::int64_t> g_pacer_epoch_qpc;
 
 inline std::size_t active_guest_count(const ServiceContext& c) noexcept {
     std::size_t count = 0;
@@ -329,5 +334,14 @@ std::uint64_t query_physical_vram_budget_mb() noexcept;
 void trim_process_working_set(std::string_view reason, bool is_transition) noexcept;
 void scaling_tick(bool is_guest, std::uint32_t active_players, bool ready) noexcept;
 void request_scaling_reapply() noexcept;
+
+// Pacer equalization helpers (splitscreen_pacer.cpp)
+void reset_pacer_trackers() noexcept;
+void pacer_update_equalization_ipc(
+    SplitscreenIPCState* ipc,
+    std::uint32_t my_slot,
+    const std::array<bool, 4>& active_slots,
+    bool in_world,
+    std::string_view target_fps_str) noexcept;
 
 } // namespace dingosdk::splitscreen::detail

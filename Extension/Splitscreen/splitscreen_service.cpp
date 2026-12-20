@@ -1,5 +1,6 @@
 #include "splitscreen_service.h"
 #include "splitscreen_model.h"
+#include "splitscreen_pacer_model.h"
 #include "splitscreen_internal.h"
 #include "Extension/Boot/offline_steam.h"
 #include "Extension/Boot/user_data_redirect.h"
@@ -102,6 +103,9 @@ bool init(std::uintptr_t base) noexcept {
                 for (std::size_t m = 0; m < kMaxMonitors; ++m) {
                     c.monitor_hdr[m] = c.ipc_state->monitor_hdr[m];
                 }
+                if (c.ipc_state->pacer_epoch_qpc != 0) {
+                    g_pacer_epoch_qpc.store(c.ipc_state->pacer_epoch_qpc, std::memory_order_relaxed);
+                }
                 c.hdr_initialized = true;
                 g_show_fps.store(c.show_fps, std::memory_order_relaxed);
                 c.pending_preset_update.store(true, std::memory_order_relaxed);
@@ -119,6 +123,14 @@ bool init(std::uintptr_t base) noexcept {
     sync_atomics(c);
     return true;
 }
+
+namespace {
+bool float_setting_near(const std::string& raw, float expected) noexcept {
+    char* end = nullptr;
+    const float value = std::strtof(raw.c_str(), &end);
+    return end != raw.c_str() && std::isfinite(value) && std::fabs(value - expected) <= 0.5f;
+}
+} // namespace
 
 void tick(std::uintptr_t base, std::uintptr_t client, bool ready, bool skater_live) noexcept {
     // Fast path for normal single-player / online play: zero polling, locks, or hooks.
@@ -224,6 +236,10 @@ void tick(std::uintptr_t base, std::uintptr_t client, bool ready, bool skater_li
     bool do_check_stuck_loading_screen = false;
     bool do_perf_tick = false;
     PerfContextSnapshot perf_snap{};
+    SplitscreenIPCState* eq_ipc = nullptr;
+    std::uint32_t eq_slot = 0;
+    std::array<bool, 4> eq_active_slots{true, false, false, false};
+    std::string eq_target_fps;
 
     {
         auto& c = ctx();
@@ -320,6 +336,9 @@ void tick(std::uintptr_t base, std::uintptr_t client, bool ready, bool skater_li
                         verbose_changed = true;
                         new_verbose_val = c.verbose_logging;
                     }
+                    if (c.ipc_state->pacer_epoch_qpc != 0) {
+                        g_pacer_epoch_qpc.store(c.ipc_state->pacer_epoch_qpc, std::memory_order_relaxed);
+                    }
                     c.host_monitor_index = c.ipc_state->host_monitor_index;
                     bool layout_changed = (c.layout != c.ipc_state->layout);
                     bool graphics_changed = false;
@@ -410,16 +429,21 @@ void tick(std::uintptr_t base, std::uintptr_t client, bool ready, bool skater_li
                 const std::string want_fps = c.target_framerate.empty() ? std::string("60 FPS") : c.target_framerate;
                 const std::uint32_t fps_int = parse_clamped_target_fps_int(want_fps);
                 const char* sim_key = sim_tier_key_for_fps(fps_int);
-                const char* tf_key = fps_to_tier_key(want_fps);
-                const char* expected_freq = (fps_int < 45u) ? "30.0" : ((fps_int <= 60u) ? "60.0" : "300.0");
+                bool touched_tier = false;
                 if (c.fps_reapply_ticks == 2u) {
                     if (read_tier_user_setting("Target Simulation") != sim_key) {
-                        (void)apply_tier_user_setting("Target Simulation", sim_key);
+                        touched_tier |= apply_tier_user_setting("Target Simulation", sim_key);
                     }
-                    if (read_tier_user_setting("Target Framerate") != tf_key) {
-                        (void)apply_tier_user_setting("Target Framerate", tf_key);
+                    if (read_tier_user_setting("Target Framerate") != "target_uncapped_present_tltr") {
+                        touched_tier |= apply_tier_user_setting("Target Framerate", "target_uncapped_present_tltr");
                     }
-                    (void)change_named_setting("ThreeLaneTimeRegulator.DefaultRenderFrequency", expected_freq, false);
+                }
+                const auto cur_freq = named_setting_value("ThreeLaneTimeRegulator.DefaultRenderFrequency");
+                if (!cur_freq.has_value() || !float_setting_near(*cur_freq, 300.0f)) {
+                    (void)change_named_setting("ThreeLaneTimeRegulator.DefaultRenderFrequency", "300.0", false);
+                }
+                if (touched_tier || c.fps_reapply_ticks == 0) {
+                    request_scaling_reapply();
                 }
             }
             if (c.pending_fps_update.exchange(false)) {
@@ -498,16 +522,28 @@ void tick(std::uintptr_t base, std::uintptr_t client, bool ready, bool skater_li
                     : (c.saved_sp_target_framerate.empty() ? std::string("60 FPS") : c.saved_sp_target_framerate);
                 const std::uint32_t fps_int = parse_clamped_target_fps_int(want_fps);
                 const char* sim_key = sim_tier_key_for_fps(fps_int);
-                const char* tf_key = fps_to_tier_key(want_fps);
-                const char* expected_freq = (fps_int < 45u) ? "30.0" : ((fps_int <= 60u) ? "60.0" : "300.0");
+                const char* tf_key = ss_active ? "target_uncapped_present_tltr" : fps_to_tier_key(want_fps);
+                const char* expected_freq = ss_active
+                    ? "300.0"
+                    : ((fps_int < 45u) ? "30.0" : ((fps_int <= 60u) ? "60.0" : "300.0"));
+                const float expected_hz = ss_active
+                    ? 300.0f
+                    : ((fps_int < 45u) ? 30.0f : ((fps_int <= 60u) ? 60.0f : 300.0f));
+                bool touched_tier = false;
                 if (c.fps_reapply_ticks == 2u) {
                     if (read_tier_user_setting("Target Simulation") != sim_key) {
-                        (void)apply_tier_user_setting("Target Simulation", sim_key);
+                        touched_tier |= apply_tier_user_setting("Target Simulation", sim_key);
                     }
                     if (read_tier_user_setting("Target Framerate") != tf_key) {
-                        (void)apply_tier_user_setting("Target Framerate", tf_key);
+                        touched_tier |= apply_tier_user_setting("Target Framerate", tf_key);
                     }
+                }
+                const auto cur_freq = named_setting_value("ThreeLaneTimeRegulator.DefaultRenderFrequency");
+                if (!cur_freq.has_value() || !float_setting_near(*cur_freq, expected_hz)) {
                     (void)change_named_setting("ThreeLaneTimeRegulator.DefaultRenderFrequency", expected_freq, false);
+                }
+                if (touched_tier || c.fps_reapply_ticks == 0) {
+                    request_scaling_reapply();
                 }
             }
             if (c.pending_fps_update.exchange(false)) {
@@ -602,6 +638,9 @@ void tick(std::uintptr_t base, std::uintptr_t client, bool ready, bool skater_li
                     for (std::size_t s = 0; s < 4; ++s) {
                         c.ipc_state->active_slots[s] = mask[s];
                         if (!mask[s]) {
+                            c.ipc_state->pacer_peer_present_fps_x100[s] = 0;
+                            c.ipc_state->pacer_peer_work_ms_x100[s] = 0;
+                            c.ipc_state->pacer_peer_stamp_ms[s] = 0;
                             c.ipc_state->peer_in_world[s] = 0;
                             c.ipc_state->peer_dropout_requested[s] = 0;
                         }
@@ -733,6 +772,13 @@ void tick(std::uintptr_t base, std::uintptr_t client, bool ready, bool skater_li
         scaling_is_guest = c.is_guest;
         scaling_active_players = static_cast<std::uint32_t>(total_active_players(c));
 
+        if (is_splitscreen_active_ctx(c) && c.ipc_state) {
+            eq_ipc = c.ipc_state;
+            eq_slot = c.is_guest ? c.guest_slot : 0u;
+            eq_active_slots = active_players_mask(c);
+            eq_target_fps = c.target_framerate;
+        }
+
         if (c.verbose_logging) {
             perf_snap.is_guest = c.is_guest;
             perf_snap.guest_slot = c.guest_slot;
@@ -823,6 +869,7 @@ void tick(std::uintptr_t base, std::uintptr_t client, bool ready, bool skater_li
         restore_host_window(c);
         restore_graphics_overrides(c);
         reset_audio_routing();
+        reset_pacer_trackers();
         perf_emit_summary("session_stop", false);
         if (stop_focus_now) stop_protoinput_focus_loop();
     }
@@ -845,6 +892,9 @@ void tick(std::uintptr_t base, std::uintptr_t client, bool ready, bool skater_li
     if (spawn_target_slot != 0) spawn_guest(spawn_target_slot, spawn_target_pad);
     log_tick_rate();
 
+    if (eq_ipc) {
+        pacer_update_equalization_ipc(eq_ipc, eq_slot, eq_active_slots, ready, eq_target_fps);
+    }
     if (do_check_stuck_loading_screen && loading_screen::dismiss_if_visible(base, client)) {
         logging::write(logging::Level::info, logging::Channel::runtime,
             "[Splitscreen] Dismissed stuck loading screen after skater spawn.");

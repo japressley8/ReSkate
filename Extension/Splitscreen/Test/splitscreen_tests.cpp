@@ -1,5 +1,6 @@
 #include "Engine/Core/Platform/splitscreen_paths.h"
 #include "Extension/Splitscreen/splitscreen_model.h"
+#include "Extension/Splitscreen/splitscreen_pacer_model.h"
 #include "Extension/Splitscreen/splitscreen_perf_model.h"
 #include "Extension/Splitscreen/splitscreen_press_latch.h"
 #include "Extension/Splitscreen/splitscreen_scaling_model.h"
@@ -237,6 +238,43 @@ void test_scaling_model() {
     expect(float_setting_matches("60.00", 60.0f) && !float_setting_matches("abc", 60.0f), "float setting parse");
 }
 
+void test_pacer_model() {
+    expect(parse_pacer_target_fps("Uncapped") == 0.0 && parse_pacer_target_fps("120 FPS") == 120.0 &&
+               parse_pacer_target_fps("10 FPS") == 30.0, "parse pacer target fps");
+
+    const auto a2 = compute_pacer_slot_assignment({true, false, true, false}, 2);
+    expect(a2.active_players == 2u && a2.slot_ordinal == 1u, "dense ordinal after dropout");
+
+    constexpr std::int64_t qpc_freq = 10'000'000;
+    const auto d0 = compute_pacer_deadline(1'000'000, qpc_freq, 0, 0, 60.0, 0, 2, true, false);
+    const auto d1 = compute_pacer_deadline(1'000'000, qpc_freq, 0, 0, 60.0, 1, 2, true, false);
+    expect(d0.should_wait && d1.should_wait && d0.deadline_qpc != d1.deadline_qpc, "staggered deadlines");
+    const auto c0 = compute_pacer_deadline(1'000'000, qpc_freq, 0, 0, 60.0, 0, 2, true, true);
+    const auto c1 = compute_pacer_deadline(1'000'000, qpc_freq, 0, 0, 60.0, 1, 2, true, true);
+    expect(c0.deadline_qpc == c1.deadline_qpc, "shared-monitor tile coalesces present deadlines");
+    expect(compute_hybrid_wait_sleep_100ns(50000, qpc_freq, 1200) < 0, "hybrid sleep reserves spin margin");
+    expect(compute_hybrid_wait_sleep_100ns(5000, qpc_freq, 1200) == 0, "hybrid sleep skips short wait");
+
+    RollingWorkTracker tracker;
+    for (int i = 0; i < 4; ++i) tracker.push(10.0f);
+    expect(!tracker.compute().valid, "tracker needs 5 samples");
+    for (int i = 0; i < 10; ++i) tracker.push(static_cast<float>(10 + i));
+    const auto stats = tracker.compute();
+    expect(stats.valid && stats.p99_ms >= stats.avg_ms, "rolling work tracker stats");
+
+    std::array<PeerPacerSample, 4> lagging{};
+    lagging[0] = {42.0, 23.0, true, true};
+    lagging[1] = {60.0, 8.0, true, true};
+    const auto eq_lag = compute_equalized_pacer_fps(60.0, {true, true, false, false}, lagging, 60.0);
+    expect(eq_lag.lag_protection && eq_lag.ceiling_fps < 60.0, "lag protection pulls ceiling down");
+
+    std::array<PeerPacerSample, 4> recovering{};
+    recovering[0] = {58.0, 10.0, true, true};
+    recovering[1] = {58.0, 10.0, true, true};
+    const auto eq_rec = compute_equalized_pacer_fps(60.0, {true, true, false, false}, recovering, 48.0);
+    expect(!eq_rec.lag_protection && eq_rec.ceiling_fps > 48.0, "elastic recovery raises ceiling");
+}
+
 void test_perf_and_map_switch_models() {
     expect(parse_cli_int_flag("Skate.exe -Thread.MaxProcessorCount 4 -Foo=12", "-Thread.MaxProcessorCount") == 4,
            "parse cli space flag");
@@ -311,6 +349,7 @@ int main() {
         test_press_latch_and_cursor();
         test_paths_guards_and_helpers();
         test_scaling_model();
+        test_pacer_model();
         test_perf_and_map_switch_models();
         std::cout << "All splitscreen unit tests passed.\n";
         return 0;

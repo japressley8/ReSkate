@@ -676,7 +676,12 @@ struct SplitscreenIPCState {
     bool show_fps{false};
     bool splitscreen_profile_active{false};
 
-    // Sequential map switch queue
+    // Equalized DXGI frame pacer & sequential map switch queue
+    std::int64_t pacer_epoch_qpc{0};
+    std::uint32_t pacer_effective_fps_x100{0};
+    std::uint32_t pacer_peer_present_fps_x100[4]{0, 0, 0, 0};
+    std::uint32_t pacer_peer_work_ms_x100[4]{0, 0, 0, 0};
+    std::uint64_t pacer_peer_stamp_ms[4]{0, 0, 0, 0};
     bool map_switch_active{false};
     std::int32_t map_switch_active_slot{-1};
     std::uint64_t map_switch_world{0};
