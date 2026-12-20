@@ -1,5 +1,6 @@
 #include "splitscreen_internal.h"
 #include "splitscreen_model.h"
+#include "splitscreen_scaling_model.h"
 #include "splitscreen_service.h"
 #include "Engine/Core/Log/logging.h"
 #include "Engine/Core/Platform/memory.h"
@@ -452,6 +453,42 @@ bool apply_profile_container_settings_impl(bool splitscreen) noexcept {
             (void)apply_tier_user_setting(opt.name, tier_val);
         }
 
+        // Compute viewport-megapixel-aware tier offset for asymmetric multi-monitor 3P/4P setups.
+        int vp_tier_offset = 0;
+        if (splitscreen && c.layout == Layout::multi_monitor) {
+            const auto monitors = enumerate_monitors();
+            if (monitors.size() >= 2) {
+                const auto mask = active_players_mask(c);
+                bool active_slots[4]{mask[0], mask[1], mask[2], mask[3]};
+                const std::uint32_t my_slot = c.is_guest
+                    ? ((c.guest_slot >= 1u && c.guest_slot <= 3u) ? c.guest_slot : 1u)
+                    : 0u;
+                active_slots[my_slot] = true;
+                std::uint32_t active_cnt = 0u;
+                for (bool b : active_slots) {
+                    if (b) ++active_cnt;
+                }
+                const auto vps = compute_assigned_viewports_win32(
+                    monitors, active_slots, c.player_monitors.data(), c.layout, c.monitor_layouts.data());
+                std::uint32_t my_w = 0u, my_h = 0u, max_w = 0u, max_h = 0u;
+                std::uint64_t max_px = 0ull;
+                for (const auto& vp : vps) {
+                    const std::uint64_t px = static_cast<std::uint64_t>(vp.local_rect.width) * vp.local_rect.height;
+                    if (px > max_px) {
+                        max_px = px;
+                        max_w = vp.local_rect.width;
+                        max_h = vp.local_rect.height;
+                    }
+                    if (vp.slot == my_slot) {
+                        my_w = vp.local_rect.width;
+                        my_h = vp.local_rect.height;
+                    }
+                }
+                vp_tier_offset = compute_viewport_quality_tier_offset(
+                    my_w, my_h, max_w, max_h, active_cnt, true);
+            }
+        }
+
         for (const auto& opt : parsed_opts) {
             if (opt.name == "Global Graphics Quality" || opt.name == "Graphics Quality" ||
                 opt.name == "Target Framerate" || opt.name == "Target Simulation" ||
@@ -460,7 +497,10 @@ bool apply_profile_container_settings_impl(bool splitscreen) noexcept {
                 is_graphics_category_setting(opt.name)) {
                 continue;
             }
-            (void)apply_tier_user_setting(opt.name, opt.value);
+            const std::string resolved_val = (vp_tier_offset != 0)
+                ? adjust_tier_option_for_viewport(opt.name, opt.value, vp_tier_offset)
+                : opt.value;
+            (void)apply_tier_user_setting(opt.name, resolved_val);
         }
 
         bool has_custom_target_fps = false;
@@ -519,6 +559,7 @@ bool apply_profile_container_settings_impl(bool splitscreen) noexcept {
         }
 
         request_tier_rebuild(hdr_changed || !splitscreen);
+        request_scaling_reapply();
 
         c.graphics_overridden = splitscreen;
         c.preset_apply_pending = false;

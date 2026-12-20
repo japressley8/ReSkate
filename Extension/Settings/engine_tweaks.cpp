@@ -1,6 +1,7 @@
 #include "engine_tweaks.h"
 #include "Engine/Core/Hooks/hooks.h"
 #include "Engine/Core/Log/logging.h"
+#include "Engine/Core/Platform/splitscreen_paths.h"
 #include "Engine/Core/Platform/memory.h"
 #include "Engine/Core/Profiling/profiler.h"
 #include "Engine/Game/Build/addresses.h"
@@ -62,8 +63,16 @@ bool apply_inline_guard(std::uintptr_t contract_rva, const std::array<unsigned c
     return VirtualProtect(destination, PatchSize, previous, &discarded) != FALSE && flushed;
 }
 
-void install_macos_wine_stall_guards() noexcept {
-    if (!under_macos_wine()) return;
+std::atomic<bool> stall_guards_installed{};
+
+void install_simulation_stall_guards(bool force) noexcept {
+    if (stall_guards_installed.load(std::memory_order_acquire)) return;
+    const bool wine = under_macos_wine();
+    const bool guest = splitscreen_paths::is_guest_process();
+    if (!force && !wine && !guest) return;
+    if (!base) return;
+    std::lock_guard lock(toggling);
+    if (stall_guards_installed.load(std::memory_order_relaxed)) return;
     const bool runner_ok = apply_inline_guard(et::task_queue_runner_exit_rva, et::task_queue_runner_exit_contract,
         et::task_queue_runner_exit_patch_offset, et::task_queue_runner_exit_patch);
     const bool server_ok = apply_inline_guard(et::server_step_reader_lock_rva, et::server_step_reader_lock_contract,
@@ -77,10 +86,15 @@ void install_macos_wine_stall_guards() noexcept {
             et::worker_loop_inner_state_exit_patch_offset, et::worker_loop_inner_state_exit_patch) &&
         apply_inline_guard(et::worker_loop_pred_state_exit_rva, et::worker_loop_pred_state_exit_contract,
             et::worker_loop_pred_state_exit_patch_offset, et::worker_loop_pred_state_exit_patch);
-    if (!runner_ok || !server_ok || !worker_ok)
+    stall_guards_installed.store(true, std::memory_order_release);
+    if (!runner_ok || !server_ok || !worker_ok) {
         logging::log(logging::Level::warning, logging::Channel::runtime,
-            "Engine tweaks: macOS Wine simulation stall guards differ for this build (TaskQueue runner {}, Server reader lock {}, Job worker state {}).",
+            "Engine tweaks: simulation stall guards differ for this build (TaskQueue runner {}, Server reader lock {}, Job worker state {}).",
             runner_ok ? "patched" : "skipped", server_ok ? "patched" : "skipped", worker_ok ? "patched" : "skipped");
+    } else if (!wine) {
+        logging::write(logging::Level::info, logging::Channel::runtime,
+            "Engine tweaks: splitscreen simulation stall guards installed (TaskQueue runner, Server reader lock, Job worker state).");
+    }
 }
 
 // Counting on hot paths: a per-thread tally folded into the shared total every 256 counts, so
@@ -322,6 +336,49 @@ void dirty_hook(std::uintptr_t section) {
 }
 std::atomic<bool> dirty_on{};
 
+// ---- 6. CameraBehaviour StateStream compartment guard ----------------------------------------
+using CameraBehaviourAdd = std::uint32_t (*)(std::uintptr_t self, std::uintptr_t desc, std::uintptr_t init,
+    std::uint8_t compartment);
+CameraBehaviourAdd original_camera_behaviour_add{};
+std::atomic<std::uint64_t> camera_behaviour_clamps{};
+
+bool valid_camera_compartment(std::uintptr_t stream, std::uint8_t index) noexcept {
+    if (index >= et::camera_behaviour_compartment_count) return false;
+    std::uintptr_t compartment{}, sub{};
+    return memory::peek(stream + et::camera_behaviour_compartments_offset +
+               static_cast<std::uintptr_t>(index) * sizeof(std::uintptr_t), compartment) &&
+           compartment != 0 &&
+           memory::peek(compartment + et::camera_behaviour_compartment_sub_offset, sub) &&
+           sub != 0;
+}
+
+std::uint32_t camera_behaviour_add_hook(std::uintptr_t self, std::uintptr_t desc, std::uintptr_t init,
+    std::uint8_t compartment) {
+    if (self) {
+        const auto stream = self + et::camera_behaviour_stream_offset;
+        if (!valid_camera_compartment(stream, compartment)) {
+            const auto bad = compartment;
+            std::uint8_t fallback = et::camera_behaviour_compartment_count;
+            for (std::uint8_t i = 0; i < et::camera_behaviour_compartment_count; ++i) {
+                if (valid_camera_compartment(stream, i)) { fallback = i; break; }
+            }
+            const auto hits = camera_behaviour_clamps.fetch_add(1, std::memory_order_relaxed) + 1;
+            if (hits == 1 || (hits % 256) == 0) {
+                logging::log(logging::Level::warning, logging::Channel::runtime,
+                    "Engine tweaks: CameraBehaviour StateStream received invalid compartment {:#x}; {} ({} total).",
+                    bad,
+                    fallback < et::camera_behaviour_compartment_count
+                        ? std::format("clamped to {}", fallback)
+                        : std::string("skipped (no valid compartment)"),
+                    hits);
+            }
+            if (fallback >= et::camera_behaviour_compartment_count) return 0;
+            compartment = fallback;
+        }
+    }
+    return original_camera_behaviour_add(self, desc, init, compartment);
+}
+
 // ---- hooks -----------------------------------------------------------------------------------
 bool matches(const Fingerprint& contract) noexcept {
     std::array<unsigned char, 32> bytes{};
@@ -356,7 +413,23 @@ bool install(std::uintptr_t b) noexcept {
     if (installed.load()) return true;
     base = b;
     if (!base) return false;
-    install_macos_wine_stall_guards();
+    install_simulation_stall_guards(false);
+    if (matches(et::camera_behaviour_add)) {
+        if (hook_prepare(target(et::camera_behaviour_add),
+                reinterpret_cast<void*>(&camera_behaviour_add_hook),
+                reinterpret_cast<void**>(&original_camera_behaviour_add)) == HookOk &&
+            hook_enable(target(et::camera_behaviour_add)) == HookOk) {
+            logging::write(logging::Level::info, logging::Channel::runtime,
+                "Engine tweaks: CameraBehaviour compartment bounds guard installed.");
+        } else {
+            original_camera_behaviour_add = nullptr;
+            logging::write(logging::Level::warning, logging::Channel::runtime,
+                "Engine tweaks: CameraBehaviour compartment bounds guard could not be installed.");
+        }
+    } else {
+        logging::write(logging::Level::warning, logging::Channel::runtime,
+            "Engine tweaks: CameraBehaviour compartment bounds guard skipped (bytes differ).");
+    }
     struct Hook { Tweak tweak; const Fingerprint* contract; void* detour; void** original; };
     const std::array hooks{
         Hook{Tweak::gi, &et::gi_update, reinterpret_cast<void*>(&gi_hook), reinterpret_cast<void**>(&original_gi)},
@@ -397,6 +470,10 @@ double default_value(Tweak tweak) noexcept {
     if (tweak == Tweak::dirty_skip) return 1;
     if (under_macos_wine()) return 0;
     return tweak == Tweak::main_sleep ? 1 : 0;
+}
+
+void ensure_simulation_stall_guards() noexcept {
+    install_simulation_stall_guards(true);
 }
 
 bool available(Tweak tweak) noexcept { return installed.load() && ready[slot(tweak)].load(); }
