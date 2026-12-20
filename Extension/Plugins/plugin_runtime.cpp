@@ -14,6 +14,7 @@
 #include "Engine/Vfs/thunderstore_package.h"
 #include "Engine/Vfs/initfs.h"
 #include "Engine/Core/Log/logging.h"
+#include "Engine/Core/Platform/splitscreen_paths.h"
 #include "Engine/Core/Platform/user_data_paths.h"
 #include "Engine/Game/Multiplayer/session_tools.h"
 #include "Extension/Multiplayer/Session/session.h"
@@ -553,9 +554,18 @@ void watch() {
 // root that cannot be used stops plugins with its reason: the folder beside the game is not
 // separate. Otherwise empty, as before, when LocalAppData cannot be found, and storage then goes
 // beside the game.
+std::filesystem::path host_data_root() {
+    if (user_data::development_requested()) return user_data::known_folder_root();
+    try { return user_data::known_folder_root(); } catch (...) { return {}; }
+}
+
 std::filesystem::path local_storage() {
-    if (user_data::development_requested()) return user_data::known_folder_root() / L"Plugins";
-    try { return user_data::known_folder_root() / L"Plugins"; } catch (...) { return {}; }
+    auto root = host_data_root();
+    if (root.empty()) return {};
+    if (const auto slot = splitscreen_paths::current_guest_slot()) {
+        return splitscreen_paths::guest_profile_root(root, *slot) / L"Plugins";
+    }
+    return root / L"Plugins";
 }
 }
 
@@ -570,9 +580,17 @@ bool start(std::uintptr_t image_base) noexcept {
         data_root = std::filesystem::path(std::wstring(path.data(), length)).parent_path();
         auto storage = local_storage();
         if (storage.empty()) storage = data_root / L"ReSkate.Plugins";
-        approvals = new Approvals(storage.parent_path() / L"plugin_approvals.json");
+        const bool is_guest = splitscreen_paths::is_guest_process();
+        if (is_guest) {
+            // Guests mirror the host's signed-off plugin approvals read-only with developer mode off.
+            const auto root = host_data_root();
+            const auto approval_dir = root.empty() ? data_root : root;
+            approvals = new Approvals(approval_dir / L"plugin_approvals.json", true);
+        } else {
+            approvals = new Approvals(storage.parent_path() / L"plugin_approvals.json");
+            try { approvals->set_developer(initfs::plugin_developer_mode(data_root)); } catch (const std::exception&) {}
+        }
         listings = new Listings(storage.parent_path() / L"plugin_listings.json");
-        try { approvals->set_developer(initfs::plugin_developer_mode(data_root)); } catch (const std::exception&) {}
         server_environment = new GameEnvironment(storage / L"server", true);
         environment = new GameEnvironment(std::move(storage), false);
         try {
