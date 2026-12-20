@@ -51,6 +51,7 @@
 #include "Engine/Vfs/mod_catalog.h"
 #include "Engine/Vfs/mod_list.h"
 #include "Engine/Vfs/mod_merge.h"
+#include "Extension/Splitscreen/splitscreen_scaling_model.h"
 #include "Extension/Splitscreen/splitscreen_service.h"
 #include "Extension/Skater/ai_skaters.h"
 #include "Extension/World/world_entities.h"
@@ -257,8 +258,8 @@ void apply_local_connection_timeouts() {
 // and an RX 7600). The card's size (size_kb) is only the fallback for a driver that reports no
 // budget.
 namespace mesh_pool {
-constexpr std::uint32_t stock_kb = 532960, most_kb = 3584u * 1024u, most_to_12gb_kb = 2048u * 1024u,
-                        most_macos_wine_kb = 1280u * 1024u;
+constexpr std::uint32_t stock_kb = 532960, min_override_kb = 256u * 1024u, most_kb = 3584u * 1024u,
+                        most_to_12gb_kb = 2048u * 1024u, most_macos_wine_kb = 1280u * 1024u;
 static_assert((std::uint64_t{most_kb} + 24576u) * 1024u <= 0xffffffffull);
 struct Card { std::uint64_t memory{}; std::string name; LUID luid{}; };
 // The hardware adapter with the most dedicated memory: the one the game renders on (a laptop's
@@ -285,17 +286,18 @@ Card largest_card() {
     factory->Release();
     return card;
 }
-// A pool size in MB from the environment, in KiB (520 to 3584 MB); 0 when not set.
-std::uint32_t size_from(const wchar_t* variable) {
+// A pool size in MB from the environment, in KiB (min_kb to most_kb); 0 when not set.
+std::uint32_t size_from(const wchar_t* variable, std::uint32_t min_kb = stock_kb) {
     wchar_t value[16]{};
     const auto length = GetEnvironmentVariableW(variable, value, 16);
     if (!length || length >= 16) return 0;
     const auto megabytes = std::wcstoul(value, nullptr, 10);
-    return megabytes ? static_cast<std::uint32_t>(std::clamp<std::uint64_t>(std::uint64_t{megabytes} * 1024, stock_kb, most_kb)) : 0;
+    return megabytes ? static_cast<std::uint32_t>(std::clamp<std::uint64_t>(std::uint64_t{megabytes} * 1024, min_kb, most_kb)) : 0;
 }
-// RESKATE_MESH_POOL_MB: the pool's size for this session in MB, whatever the card and the map;
-// for finding what size a map that fails needs.
-std::uint32_t override_kb() { return size_from(L"RESKATE_MESH_POOL_MB"); }
+// RESKATE_MESH_POOL_MB: the pool's size for this session in MB, whatever the card and the map
+// (allows compact guest pools down to 256 MB); for finding what size a map that fails needs.
+std::uint32_t override_kb() { return size_from(L"RESKATE_MESH_POOL_MB", min_override_kb); }
+std::uint32_t splitscreen_guest_stock_kb() { return size_from(L"RESKATE_SPLITSCREEN_GUEST_MESH_POOL_MB", min_override_kb); }
 // RESKATE_MAP_MESH_POOL_MB: the player's size for custom maps, from the launcher (Settings, GAME).
 // The automatic size is at most half the video memory free, which starves a big map on a small
 // card: on a 6 GB RTX 2060 a map with 6.6 GB of meshes got 1438 MB and took 77 s to show the
@@ -452,7 +454,7 @@ void lower(bool wanted, std::string_view why) {
 void keep() {
     if (!saved) return;
     try {
-        if (const auto current = dingosdk::named_setting_value(setting); current && value_of(*current) != lowered_value) {
+        if (const auto current = dingosdk::named_setting_value(setting); current && value_of(*current) > lowered_value) {
             saved = *current;
             (void)dingosdk::change_named_setting(setting, "1", false);
         }
@@ -483,6 +485,10 @@ void mesh_pool_for_load(bool custom, std::string_view level) {
     const auto& card = mesh_pool_card();
     std::uint32_t kb = mesh_pool::override_kb();
     std::string how = "RESKATE_MESH_POOL_MB";
+    if (!kb && !custom) {
+        kb = mesh_pool::splitscreen_guest_stock_kb();
+        if (kb) how = "RESKATE_SPLITSCREEN_GUEST_MESH_POOL_MB";
+    }
     bool short_of_room = false;
     if (!kb && custom) {
         const auto bytes = map_mesh_bytes(level);
@@ -503,6 +509,12 @@ void mesh_pool_for_load(bool custom, std::string_view level) {
         if (const auto chosen = mesh_pool::player_kb()) {
             kb = chosen;
             how = needs + "the size set in the launcher";
+        } else if (dingosdk::splitscreen::is_splitscreen_active() || dingosdk::splitscreen::is_guest()) {
+            const std::uint32_t ss_players = (std::max)(2u, dingosdk::splitscreen::active_player_count());
+            kb = dingosdk::splitscreen::compute_splitscreen_custom_mesh_pool_kb(ss_players, bytes, card.memory);
+            short_of_room = (mesh_pool_map_kb != 0u && kb < mesh_pool_map_kb);
+            how = std::format("{}splitscreen {}P custom map on {:.1f} GB card",
+                              needs, ss_players, static_cast<double>(card.memory) / (1ull << 30));
         } else if (const auto budget = mesh_pool::budget_of(card)) {
             kb = custom_pool_kb(*budget, current, short_of_room);
             how = std::format("{}{} MB free of a {} MB budget", needs,
@@ -1592,6 +1604,18 @@ void update_model(std::uintptr_t client, TickState& frame) {
         ++r.model_revision;
         return;
     }
+    const bool splitscreen_session = dingosdk::splitscreen::active_guest_count() > 0 || dingosdk::splitscreen::is_guest();
+    if (dingosdk::splitscreen::should_skip_redundant_splitscreen_map_load(
+            splitscreen_session, description.available && (state == 13 || state == 21),
+            description.level, description.lm_level, request->asset, request->lm_level)) {
+        activity_line(dingosdk::ConsoleSource::level, "Splitscreen: already on this map; skipped redundant reload.");
+        dingosdk::overlay::notify(dingosdk::overlay::NoticeLevel::info, "Splitscreen", "Already on this map.");
+        std::lock_guard lock(r.mutex);
+        r.requests.finish_load();
+        r.load_result = "Already on this map.";
+        ++r.model_revision;
+        return;
+    }
     // Validated afresh for the restore, which may itself change the camera.
     frame.camera_issue.reset();
     const bool restored = dingosdk::restore_client_debug(r.base, client, camera_phase_ready());
@@ -1870,7 +1894,7 @@ void tick(std::uintptr_t client, std::uintptr_t update) {
             if (state == 13 || state == 21) dingosdk::plugins::tick_plugin_animation(r.base, client);
             dingosdk::plugins::tick_plugin_sounds(r.base, client, state == 13 || state == 21);
         }
-        (void)dingosdk::consume_pending_tier_rebuild();
+        if (dingosdk::consume_pending_tier_rebuild()) dingosdk::splitscreen::notify_tier_rebuilt();
         if (state == 13 || state == 21) {
             DINGO_PROFILE_ZONE("tick/camera view");
             // Spectate learns the game's framing before the plugins' zoom and shift.

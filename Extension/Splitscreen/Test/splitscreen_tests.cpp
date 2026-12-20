@@ -1,6 +1,8 @@
 #include "Engine/Core/Platform/splitscreen_paths.h"
 #include "Extension/Splitscreen/splitscreen_model.h"
+#include "Extension/Splitscreen/splitscreen_perf_model.h"
 #include "Extension/Splitscreen/splitscreen_press_latch.h"
+#include "Extension/Splitscreen/splitscreen_scaling_model.h"
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -187,6 +189,117 @@ void test_paths_guards_and_helpers() {
            should_allow_incoming_online_invite(0, false), "block incoming invites");
 }
 
+void test_scaling_model() {
+    expect(!compute_scaling_profile(false, 1, 16, 12000, false).active, "1P host scaling inactive");
+    const auto g4 = compute_scaling_profile(true, 4, 16, 12000, false);
+    expect(g4.active && g4.worker_threads == 4u && g4.mesh_pool_mb == 520u && g4.skip_mipmap_count == 1u &&
+               g4.disable_guest_replay && g4.disable_distant_shadow_cache, "4P guest scaling profile");
+    const auto g2_custom = compute_scaling_profile(true, 2, 16, 12000, true);
+    expect(g2_custom.texture_pool_mb >= 640u && !g2_custom.instant_unloading, "2P guest custom map floor");
+    expect(should_use_compact_guest_pools(true, false, false) &&
+               !should_use_compact_guest_pools(false, false, false) &&
+               !should_use_compact_guest_pools(true, true, false) &&
+               !should_use_compact_guest_pools(true, false, true), "compact guest pools gating");
+
+    const auto mesh_4p_8gb = compute_splitscreen_custom_mesh_pool_kb(4u, 719ull << 20, 8ull << 30);
+    expect(mesh_4p_8gb == 896u * 1024u, "4P 8GB custom mesh pool clamps to 896 MB");
+    const auto mesh_2p_16gb = compute_splitscreen_custom_mesh_pool_kb(2u, 719ull << 20, 16ull << 30);
+    expect(mesh_2p_16gb > 532960u && mesh_2p_16gb <= 1536u * 1024u, "2P 16GB custom mesh pool scales above stock");
+
+    const auto cas = compute_archive_open_flags(L"C:\\data\\layout.cas", 0x80000000u, kWin32OpenExisting,
+        0, kWin32FileFlagSequentialScan);
+    expect(cas.modified && (cas.share_mode & kWin32FileShareRead) != 0 &&
+               (cas.flags_and_attributes & kWin32FileFlagRandomAccess) != 0 &&
+               (cas.flags_and_attributes & kWin32FileFlagSequentialScan) == 0, "archive open flags tuned");
+    const auto non_cas = compute_archive_open_flags(L"C:\\data\\save.dat", 0x80000000u, kWin32OpenExisting,
+        0, kWin32FileFlagSequentialScan);
+    expect(!non_cas.modified, "non-archive open flags untouched");
+    const auto cas_write = compute_archive_open_flags(L"C:\\data\\layout.cas", kWin32GenericWrite, kWin32OpenExisting,
+        0, kWin32FileFlagSequentialScan);
+    expect(!cas_write.modified, "archive write flags untouched");
+
+    expect(!should_trim_working_set(true, 2000, 1000, 8192.0, true), "trim debounce");
+    expect(should_trim_working_set(true, 5000, 1000, 512.0, true), "trim on transition");
+    expect(!should_trim_working_set(true, 60000, 1000, 1024.0, false), "skip periodic trim below watermark");
+    expect(should_trim_working_set(true, 60000, 1000, 5000.0, false), "periodic trim above watermark");
+    expect(should_trim_on_level_transition_state(true, false, 14u) &&
+               !should_trim_on_level_transition_state(true, false, 9u), "trim only on leaving state 14");
+
+    expect(should_reclamp_texture_pool_kb(300000u, 262144u, true), "reclamp on policy change");
+    expect(!should_reclamp_texture_pool_kb(300000u, 262144u, false), "do not thrash modest expansion");
+    expect(should_reclamp_texture_pool_kb(1440000u, 262144u, false), "reclamp huge TierManager drift");
+
+    expect(is_map_switch_pending_for_slot(true, 1, 1) && is_map_switch_pending_for_slot(true, 1, 2) &&
+               !is_map_switch_pending_for_slot(true, 1, 0), "map switch pending slot ordering");
+    expect(should_run_scaling_enforcement(true, true, true, false) &&
+               !should_run_scaling_enforcement(true, true, true, true) &&
+               !should_run_scaling_enforcement(true, false, true, false), "pause scaling during map switch");
+    expect(float_setting_matches("60.00", 60.0f) && !float_setting_matches("abc", 60.0f), "float setting parse");
+}
+
+void test_perf_and_map_switch_models() {
+    expect(parse_cli_int_flag("Skate.exe -Thread.MaxProcessorCount 4 -Foo=12", "-Thread.MaxProcessorCount") == 4,
+           "parse cli space flag");
+    expect(parse_cli_int_flag("Skate.exe -Foo=12", "-foo") == 12, "parse cli equals flag ci");
+    expect(!parse_cli_int_flag("Skate.exe -FooBar=12", "-Foo").has_value(), "cli prefix mismatch ignored");
+
+    SessionFrametimeTracker ft;
+    for (int i = 0; i < 99; ++i) ft.add_sample(10.0f);
+    ft.add_sample(50.0f);
+    const auto st = ft.compute_stats();
+    expect(st.sample_count == 100 && st.max_ms == 50.0 && st.low_1pct_ms == 50.0 && st.avg_fps > 90.0,
+           "frametime tracker exact percentiles");
+    PerfSummaryData summary{};
+    summary.instance_label = "P2";
+    summary.frametime = st;
+    summary.target_fps = 60;
+    const auto line = format_perf_summary_line(summary);
+    expect(line.find("instance=P2") != std::string::npos && line.find("target_fps=60") != std::string::npos,
+           "perf summary line format");
+
+    expect(should_reapply_display_for_swapchain_drift(true, true, 960, 540, 1920, 1080, 10000, 0, 2000, 5000, 2000),
+           "swapchain drift triggers reapply");
+    expect(!should_reapply_display_for_swapchain_drift(true, true, 960, 540, 968, 540, 10000, 0, 2000, 5000, 2000),
+           "swapchain within 16px tolerance ignored");
+    expect(!should_reapply_display_for_swapchain_drift(true, true, 960, 540, 1920, 1080, 6000, 0, 2000, 5000, 2000),
+           "swapchain settle window respected");
+
+    expect(should_skip_redundant_splitscreen_map_load(true, true, "Levels/SanVan", "LM1", "levels/sanvan", "lm1"),
+           "redundant map load skipped");
+    expect(!should_skip_redundant_splitscreen_map_load(false, true, "Levels/SanVan", "", "Levels/SanVan", ""),
+           "1P reload not skipped");
+
+    expect(next_sequential_map_switch_slot(false, {true, true, true, false}, {false, false, false, false}) == 0,
+           "host loads first");
+    expect(next_sequential_map_switch_slot(true, {true, true, true, false}, {true, false, false, false}) == 1,
+           "P2 loads second");
+    expect(next_sequential_map_switch_slot(true, {true, true, true, false}, {true, true, false, false}) == 2,
+           "P3 loads third");
+    expect(next_sequential_map_switch_slot(true, {true, true, true, false}, {true, true, true, false}) == -1,
+           "all ready returns -1");
+    expect(should_defer_guest_map_switch(true, true, false, 2, true, 1, 5, 5, true, 1000, 0),
+           "guest defers while earlier slot active");
+    expect(!should_defer_guest_map_switch(true, true, false, 2, true, 2, 5, 5, true, 1000, 0),
+           "guest proceeds on its turn");
+
+    expect(!should_unblock_world_partition_load_state(0, true, true, true, false, 2000, 1000),
+           "custom map WP waits min settle");
+    expect(should_unblock_world_partition_load_state(0, true, true, true, false, 5000, 1000),
+           "custom map WP unblocks after min settle");
+    expect(!should_unblock_world_partition_load_state(0, true, true, true, true, 5000, 1000),
+           "custom map WP waits while subworlds load");
+    expect(should_unblock_world_partition_load_state(0, true, true, true, true, 9000, 1000),
+           "custom map WP unblocks at max settle");
+    expect(can_dismiss_loading_screen_for_transition_state(false, 9) &&
+               can_dismiss_loading_screen_for_transition_state(true, 2) &&
+               !can_dismiss_loading_screen_for_transition_state(true, 3),
+           "transition manager dismiss guard");
+    expect(!should_check_stuck_loading_screen(true, true, 10000, 1000, 0) &&
+               should_check_stuck_loading_screen(true, true, 17000, 1000, 0) &&
+               !should_check_stuck_loading_screen(true, true, 18000, 1000, 17000),
+           "stuck loading screen check timing");
+}
+
 } // namespace
 
 int main() {
@@ -197,6 +310,8 @@ int main() {
         test_controllers_and_join_prompt();
         test_press_latch_and_cursor();
         test_paths_guards_and_helpers();
+        test_scaling_model();
+        test_perf_and_map_switch_models();
         std::cout << "All splitscreen unit tests passed.\n";
         return 0;
     } catch (const std::exception& e) {

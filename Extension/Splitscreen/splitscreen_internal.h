@@ -307,4 +307,27 @@ bool resolve_hdr_for_role(const ServiceContext& c, bool for_guest) noexcept;
 const char* fps_to_tier_key(std::string_view fps) noexcept;
 void restore_graphics_overrides(ServiceContext& c) noexcept;
 
+// Performance telemetry helpers (splitscreen_perf.cpp; full telemetry gated on DINGOSDK_DEV_TOOLS)
+struct PerfContextSnapshot {
+    bool is_guest{false};
+    std::uint32_t guest_slot{0};
+    std::uint32_t active_players{1};
+    std::uintptr_t base{0};
+    HWND hwnd{nullptr};
+    std::string graphics_preset;
+    std::string target_framerate;
+};
+void perf_tick(const PerfContextSnapshot& snap) noexcept;
+void perf_on_verbose_toggled(bool enabled) noexcept;
+void perf_emit_summary(std::string_view reason, bool flush_log = false) noexcept;
+void perf_record_present_timestamp_ns(std::uint64_t now_ns) noexcept;
+void perf_current_swapchain_size(std::uint32_t& out_w, std::uint32_t& out_h) noexcept;
+
+// Multi-instance engine resource scaling helpers (splitscreen_scaling.cpp)
+std::uint32_t query_logical_core_count_scaling() noexcept;
+std::uint64_t query_physical_vram_budget_mb() noexcept;
+void trim_process_working_set(std::string_view reason, bool is_transition) noexcept;
+void scaling_tick(bool is_guest, std::uint32_t active_players, bool ready) noexcept;
+void request_scaling_reapply() noexcept;
+
 } // namespace dingosdk::splitscreen::detail

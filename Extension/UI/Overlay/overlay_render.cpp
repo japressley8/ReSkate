@@ -843,6 +843,9 @@ void render(IDXGISwapChain* presented, UINT flags) {
             world_shader::present(world_chain.BufferDesc.Width, world_chain.BufferDesc.Height);
             world_views::screen(world_chain.BufferDesc.Width, world_chain.BufferDesc.Height); // (a world view's size is a part of it)
             sun_shadow::presented();
+            if (dingosdk::splitscreen::is_splitscreen_active() || dingosdk::splitscreen::is_guest()) {
+                dingosdk::splitscreen::record_present_frame(world_chain.BufferDesc.Width, world_chain.BufferDesc.Height);
+            }
         }
     }
     // Keep swapchain/window selection, initialization, stop and resize/fence

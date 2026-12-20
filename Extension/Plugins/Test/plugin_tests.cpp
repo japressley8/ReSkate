@@ -1904,6 +1904,7 @@ struct FakeGame final : Game {
     std::uint32_t splitscreen_active_guest_count() override { return ss_last_spawned_slot ? 1u : 0u; }
     std::uint32_t splitscreen_active_player_count() override { return ss_last_spawned_slot ? 2u : 1u; }
     bool splitscreen_is_join_prompt_armed() override { return true; }
+    SplitscreenMapSwitchStatus splitscreen_get_map_switch_status() override { return {true, 1, "San Vansterdam"}; }
     bool splitscreen_is_guest() override { return false; }
     std::uint32_t splitscreen_guest_slot() override { return 0; }
     bool splitscreen_is_active() override { return ss_last_spawned_slot != 0; }
@@ -9601,6 +9602,8 @@ void plugins_use_splitscreen_apis_only_with_permission() {
             assert(reskate.process.active_guest_count() == 1)
             assert(reskate.process.active_player_count() == 2)
             assert(reskate.process.is_join_prompt_armed() == true)
+            local ms = reskate.process.get_map_switch_status()
+            assert(ms.active == true and ms.active_slot == 1 and ms.map == "San Vansterdam")
             assert(reskate.process.is_active() == true)
             assert(reskate.process.is_guest() == false)
             assert(reskate.process.guest_slot() == 0)
@@ -9654,6 +9657,7 @@ void plugins_use_splitscreen_apis_only_with_permission() {
             assert(not pcall(reskate.process.despawn_all_guests))
             assert(not pcall(reskate.process.is_guest))
             assert(not pcall(reskate.process.is_join_prompt_armed))
+            assert(not pcall(reskate.process.get_map_switch_status))
             assert(not pcall(reskate.window.set_layout, "vertical"))
             assert(not pcall(reskate.window.get_monitors_info))
             assert(not pcall(reskate.window.identify_monitors))

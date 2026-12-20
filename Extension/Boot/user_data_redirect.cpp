@@ -5,6 +5,7 @@
 #include "Engine/Core/Platform/splitscreen_paths.h"
 #include "Engine/Core/Platform/user_data_paths.h"
 #include "Extension/Splitscreen/splitscreen_model.h"
+#include "Extension/Splitscreen/splitscreen_scaling_model.h"
 #include "Extension/Splitscreen/splitscreen_service.h"
 #include "Launcher/game_settings.h"
 
@@ -113,6 +114,16 @@ HANDLE WINAPI hooked_create_file_w(LPCWSTR lpFileName, DWORD dwDesiredAccess, DW
         );
         if (is_save_or_profile) {
             dwShareMode |= (FILE_SHARE_READ | FILE_SHARE_WRITE);
+        }
+        const auto archive_adj = splitscreen::compute_archive_open_flags(
+            path ? std::wstring_view(path) : std::wstring_view{},
+            dwDesiredAccess,
+            dwCreationDisposition,
+            dwShareMode,
+            dwFlagsAndAttributes);
+        if (archive_adj.modified) {
+            dwShareMode = archive_adj.share_mode;
+            dwFlagsAndAttributes = archive_adj.flags_and_attributes;
         }
     }
     return original_create_file_w.load()(path, dwDesiredAccess, dwShareMode, lpSecurityAttributes,

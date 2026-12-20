@@ -1752,6 +1752,12 @@ public:
     virtual std::string splitscreen_get_audio_mode() { return "full_both"; }
     virtual void splitscreen_set_audio_inverted(bool /*inverted*/) {}
     virtual bool splitscreen_is_audio_inverted() { return false; }
+    struct SplitscreenMapSwitchStatus {
+        bool active{};
+        std::int32_t active_slot{-1};
+        std::string map;
+    };
+    virtual SplitscreenMapSwitchStatus splitscreen_get_map_switch_status() { return {}; }
     // Everything a plugin holds of the game (its HUD hide, nametags, binds), when it stops.
     virtual void release(std::string_view /*plugin*/) {}
 };

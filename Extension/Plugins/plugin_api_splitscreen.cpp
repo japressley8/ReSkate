@@ -144,6 +144,19 @@ static int proc_is_verbose_logging(lua_State* L) {
     return 1;
 }
 
+static int proc_get_map_switch_status(lua_State* L) {
+    auto& plugin = permitted(L, "process", "reskate.process.get_map_switch_status");
+    const auto st = game_of(plugin).splitscreen_get_map_switch_status();
+    lua_createtable(L, 0, 3);
+    lua_pushboolean(L, st.active);
+    lua_setfield(L, -2, "active");
+    lua_pushinteger(L, static_cast<lua_Integer>(st.active_slot));
+    lua_setfield(L, -2, "active_slot");
+    lua_pushlstring(L, st.map.data(), st.map.size());
+    lua_setfield(L, -2, "map");
+    return 1;
+}
+
 // ---- reskate.window.* (permission: "window") ----------------------------------------------------
 
 static int win_set_layout(lua_State* L) {
@@ -312,6 +325,7 @@ void install_splitscreen_api([[maybe_unused]] Plugin& plugin, lua_State* L) {
         {"active_guest_count", proc_active_guest_count},
         {"active_player_count", proc_active_player_count},
         {"is_join_prompt_armed", proc_is_join_prompt_armed},
+        {"get_map_switch_status", proc_get_map_switch_status},
         {"is_guest", proc_is_guest},
         {"guest_slot", proc_guest_slot},
         {"is_active", proc_is_active},

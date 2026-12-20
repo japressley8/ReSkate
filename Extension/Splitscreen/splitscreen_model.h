@@ -32,7 +32,7 @@ enum class AudioMode : std::uint8_t {
 inline constexpr std::size_t kMaxMonitors = 4;
 inline constexpr std::uint32_t kUnassignedPad = 0xFFu;
 inline constexpr std::uint32_t kIpcMagic = 0x53504C54u; // 'SPLT'
-inline constexpr std::uint32_t kIpcVersion = 3u;
+inline constexpr std::uint32_t kIpcVersion = 4u;
 
 [[nodiscard]] inline std::string_view audio_mode_name(AudioMode mode) noexcept {
     switch (mode) {
@@ -675,6 +675,12 @@ struct SplitscreenIPCState {
     bool monitor_hdr[kMaxMonitors]{false, false, false, false};
     bool show_fps{false};
     bool splitscreen_profile_active{false};
+
+    // Sequential map switch queue
+    bool map_switch_active{false};
+    std::int32_t map_switch_active_slot{-1};
+    std::uint64_t map_switch_world{0};
+    char map_switch_label[128]{};
 };
 
 struct LateralOffset {
@@ -1141,6 +1147,157 @@ inline constexpr std::string_view kSteamInviteBlockedToast =
 
 [[nodiscard]] inline bool should_allow_incoming_online_invite(std::uint32_t active_guests, bool is_guest = false) noexcept {
     return (active_guests == 0) && !is_guest;
+}
+
+// Evaluates whether DXGI swapchain dimensions drifted away from the expected tiled viewport size
+// (for example after a map switch or TierManager rebuild) and should be re-applied.
+[[nodiscard]] constexpr bool should_reapply_display_for_swapchain_drift(
+    bool splitscreen_active,
+    bool world_live,
+    std::uint32_t expected_w,
+    std::uint32_t expected_h,
+    std::uint32_t swapchain_w,
+    std::uint32_t swapchain_h,
+    std::uint64_t now_ms,
+    std::uint64_t last_fix_ms,
+    std::uint64_t cooldown_ms = 2000u,
+    std::uint64_t skater_live_since_ms = 0u,
+    std::uint64_t settle_ms = 2000u) noexcept
+{
+    if (!splitscreen_active || !world_live) return false;
+    if (expected_w == 0u || expected_h == 0u || swapchain_w == 0u || swapchain_h == 0u) return false;
+    if (skater_live_since_ms != 0u && (now_ms < skater_live_since_ms || (now_ms - skater_live_since_ms) < settle_ms)) {
+        return false;
+    }
+    const auto abs_diff = [](std::uint32_t a, std::uint32_t b) constexpr noexcept {
+        return (a > b) ? (a - b) : (b - a);
+    };
+    if (abs_diff(swapchain_w, expected_w) <= 16u && abs_diff(swapchain_h, expected_h) <= 16u) {
+        return false;
+    }
+    if (last_fix_ms != 0u && now_ms >= last_fix_ms && (now_ms - last_fix_ms) < cooldown_ms) {
+        return false;
+    }
+    return true;
+}
+
+[[nodiscard]] inline bool should_skip_redundant_splitscreen_map_load(
+    bool splitscreen_active,
+    bool in_world,
+    std::string_view current_level,
+    std::string_view current_lm_level,
+    std::string_view target_level,
+    std::string_view target_lm_level) noexcept
+{
+    if (!splitscreen_active || !in_world || target_level.empty()) return false;
+    const auto ieq = [](std::string_view a, std::string_view b) noexcept {
+        if (a.size() != b.size()) return false;
+        for (std::size_t i = 0; i < a.size(); ++i) {
+            const unsigned char ca = static_cast<unsigned char>(a[i]);
+            const unsigned char cb = static_cast<unsigned char>(b[i]);
+            const unsigned char la = (ca >= 'A' && ca <= 'Z') ? static_cast<unsigned char>(ca + 32) : ca;
+            const unsigned char lb = (cb >= 'A' && cb <= 'Z') ? static_cast<unsigned char>(cb + 32) : cb;
+            if (la != lb) return false;
+        }
+        return true;
+    };
+    return ieq(current_level, target_level) && ieq(current_lm_level, target_lm_level);
+}
+
+// Strict one-at-a-time splitscreen map switch queue (P1=0 -> P2=1 -> P3=2 -> P4=3).
+// Returns the lowest present slot that has not finished loading, or -1 once all are ready.
+[[nodiscard]] constexpr std::int32_t next_sequential_map_switch_slot(
+    bool host_world_ready,
+    const std::array<bool, 4>& slot_present,
+    const std::array<bool, 4>& slot_ready) noexcept
+{
+    if (!host_world_ready) return 0;
+    for (std::int32_t slot = 1; slot < 4; ++slot) {
+        if (slot_present[static_cast<std::size_t>(slot)] && !slot_ready[static_cast<std::size_t>(slot)]) {
+            return slot;
+        }
+    }
+    return -1;
+}
+
+// Defers a guest's map load submission until it is that guest's turn in the host-published
+// sequential queue, preventing concurrent multi-instance world unloads.
+[[nodiscard]] constexpr bool should_defer_guest_map_switch(
+    bool is_guest,
+    bool travelling,
+    bool map_load_submitted,
+    std::uint32_t guest_slot,
+    bool ipc_map_switch_active,
+    std::int32_t ipc_active_slot,
+    std::uint64_t ipc_world,
+    std::uint64_t session_world,
+    bool host_world_ready,
+    std::uint64_t now_us,
+    std::uint64_t travel_started_us) noexcept
+{
+    if (!is_guest || !travelling || map_load_submitted) return false;
+    if (ipc_map_switch_active && ipc_world == session_world) {
+        if (ipc_active_slot < 0) return false;
+        return static_cast<std::uint32_t>(ipc_active_slot) != guest_slot;
+    }
+    if (!host_world_ready) {
+        const std::uint64_t since_travel = (travel_started_us && now_us >= travel_started_us)
+            ? (now_us - travel_started_us) : 0ull;
+        return since_travel < 45000000ull;
+    }
+    return false;
+}
+
+[[nodiscard]] constexpr bool should_check_stuck_loading_screen(
+    bool splitscreen_active,
+    bool world_live,
+    std::uint64_t now_ms,
+    std::uint64_t skater_live_since_ms,
+    std::uint64_t last_check_ms,
+    std::uint64_t settle_ms = 15000u,
+    std::uint64_t retry_interval_ms = 2000u) noexcept
+{
+    if (!splitscreen_active || !world_live || skater_live_since_ms == 0) return false;
+    if (now_ms < skater_live_since_ms || (now_ms - skater_live_since_ms) < settle_ms) return false;
+    if (last_check_ms != 0 && now_ms >= last_check_ms && (now_ms - last_check_ms) < retry_interval_ms) return false;
+    return true;
+}
+
+inline constexpr std::uint64_t kCustomMapWorldPartitionMinSettleMs = 3500u;
+inline constexpr std::uint64_t kCustomMapWorldPartitionMaxSettleMs = 7000u;
+inline constexpr std::uint64_t kRetailMapWorldPartitionMinSettleMs = 8000u;
+inline constexpr std::uint64_t kRetailMapWorldPartitionMaxSettleMs = 12000u;
+
+[[nodiscard]] constexpr bool should_unblock_world_partition_load_state(
+    std::uint32_t native_state,
+    bool splitscreen_active,
+    bool level_content_active,
+    bool is_custom_map,
+    bool any_subworld_loading,
+    std::uint64_t now_ms,
+    std::uint64_t level_active_since_ms) noexcept
+{
+    if (native_state >= 3u) return false;
+    if (!splitscreen_active || !level_content_active || level_active_since_ms == 0u) return false;
+    if (now_ms < level_active_since_ms) return false;
+    const std::uint64_t elapsed_ms = now_ms - level_active_since_ms;
+    const std::uint64_t min_ms = is_custom_map
+        ? kCustomMapWorldPartitionMinSettleMs
+        : kRetailMapWorldPartitionMinSettleMs;
+    const std::uint64_t max_ms = is_custom_map
+        ? kCustomMapWorldPartitionMaxSettleMs
+        : kRetailMapWorldPartitionMaxSettleMs;
+    if (elapsed_ms < min_ms) return false;
+    if (any_subworld_loading && elapsed_ms < max_ms) return false;
+    return true;
+}
+
+[[nodiscard]] constexpr bool can_dismiss_loading_screen_for_transition_state(
+    bool transition_manager_present,
+    std::uint32_t transition_manager_state) noexcept
+{
+    if (!transition_manager_present) return true;
+    return transition_manager_state <= 2u;
 }
 
 } // namespace dingosdk::splitscreen
