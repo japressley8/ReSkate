@@ -98,6 +98,7 @@ constexpr Capability capabilities[] = {
     {"ui.screen", "SCREEN", Risk::grey, "Open its own screens and dialogs"},
     {"ui.models", "SCREEN", Risk::grey, "Send numbers to its own mod's menus and HUD"},
     {"menu", "SCREEN", Risk::grey, "Edit the game's menu and add its own menu page"},
+    {"window", "SCREEN", Risk::amber, "Arrange game windows across displays and query monitors"},
     {"music", "SOUND", Risk::amber, "Read and control your music playback"},
     {"music.listen", "SOUND", Risk::grey, "Read your music's loudness, spectrum and beat"},
     // Amber, though it only reads: other players' voice chat is in the game's sound.
@@ -108,6 +109,7 @@ constexpr Capability capabilities[] = {
     // Red: files outside the Mods folder, where the player's own things may be.
     {"files.folders", "FILES", Risk::red, "Read and write files in folders beside the game"},
     {"room", "GAME", Risk::red, "Open and control the character room, where others see your skater"},
+    {"process", "GAME", Risk::red, "Launch and manage local co-op game instances"},
     {"game.speed", "GAME", Risk::amber, "Control slow motion and the speed of the game"},
     {"replay", "GAME", Risk::grey, "Use replays"},
     {"variants", "GAME", Risk::grey, "Choose which variant of its mod your game loads"},
@@ -360,6 +362,7 @@ std::string approval_prompt(const std::vector<PermissionGroup>& groups) {
             if (has("ui.screen")) actions.push_back("open plugin screens and dialogs");
             if (has("ui.models")) actions.push_back("send numbers to its own mod's menus and HUD");
             if (has("menu")) actions.push_back("edit the game's menu and add menu pages");
+            if (has("window")) actions.push_back("arrange windows");
         } else if (group.category == "SOUND") {
             // (In one line: the question with every permission stays under 3500 characters.)
             const bool game_too = has("game.listen");
@@ -374,6 +377,7 @@ std::string approval_prompt(const std::vector<PermissionGroup>& groups) {
         } else if (group.category == "GAME") {
             if (has("game.speed")) actions.push_back("control game speed and slow motion");
             if (has("room")) actions.push_back("open and control the character room, where others see your skater");
+            if (has("process")) actions.push_back("manage local co-op instances");
             if (has("replay")) actions.push_back("use replays");
             if (has("variants")) actions.push_back("choose variants for its mod");
             if (has("progression.read")) actions.push_back("read progression");
