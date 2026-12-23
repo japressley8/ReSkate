@@ -1,11 +1,14 @@
 #pragma once
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cwchar>
 #include <cwctype>
+#include <format>
 #include <map>
 #include <optional>
 #include <string>
@@ -29,7 +32,7 @@ enum class AudioMode : std::uint8_t {
 inline constexpr std::size_t kMaxMonitors = 4;
 inline constexpr std::uint32_t kUnassignedPad = 0xFFu;
 inline constexpr std::uint32_t kIpcMagic = 0x53504C54u; // 'SPLT'
-inline constexpr std::uint32_t kIpcVersion = 2u;
+inline constexpr std::uint32_t kIpcVersion = 3u;
 
 [[nodiscard]] inline std::string_view audio_mode_name(AudioMode mode) noexcept {
     switch (mode) {
@@ -664,6 +667,14 @@ struct SplitscreenIPCState {
     // Guest dropout signal
     std::uint8_t peer_dropout_requested[4]{0, 0, 0, 0};
     std::uint32_t peer_in_world[4]{0, 0, 0, 0};
+
+    // Splitscreen graphics profile & per-monitor HDR sync
+    char graphics_preset[64]{"Low"};
+    char target_framerate[32]{"60 FPS"};
+    char options_str[2048]{};
+    bool monitor_hdr[kMaxMonitors]{false, false, false, false};
+    bool show_fps{false};
+    bool splitscreen_profile_active{false};
 };
 
 struct LateralOffset {
@@ -967,6 +978,169 @@ inline RemoteInitEvaluation evaluate_remote_init_result(RemoteWaitStatus status,
 
 [[nodiscard]] constexpr bool is_virtual_loopback_guest_id(std::uint64_t steam_id) noexcept {
     return steam_id >= 0x0110000100000001ull && steam_id <= 0x011000010000000full;
+}
+
+inline constexpr std::uint32_t kMinTargetFps = 30u;
+inline constexpr std::uint32_t kMaxTargetFps = 240u;
+
+struct SplitscreenGraphicsState {
+    std::string preset{"Low"};
+    std::string target_framerate{"60 FPS"};
+    std::string options_str;
+    std::array<bool, kMaxMonitors> monitor_hdr{false, false, false, false};
+    bool show_fps{false};
+};
+
+[[nodiscard]] inline std::vector<std::string> default_graphics_presets() noexcept {
+    return {"Low", "Medium", "High", "Ultra"};
+}
+
+[[nodiscard]] inline int preset_to_level(std::string_view preset) noexcept {
+    std::string lower(preset);
+    for (char& ch : lower) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    if (lower.find("ultra") != std::string_view::npos || lower.find("max") != std::string_view::npos) return 3;
+    if (lower.find("high") != std::string_view::npos || lower.find("quality") != std::string_view::npos) return 2;
+    if (lower.find("medium") != std::string_view::npos || lower.find("balanced") != std::string_view::npos) return 1;
+    return 0;
+}
+
+[[nodiscard]] inline std::uint32_t parse_clamped_target_fps_int(std::string_view fps_str) noexcept {
+    std::size_t pos = 0;
+    while (pos < fps_str.size() && (fps_str[pos] < '0' || fps_str[pos] > '9')) {
+        ++pos;
+    }
+    if (pos >= fps_str.size()) return 60u;
+    std::size_t end = pos;
+    while (end < fps_str.size() && fps_str[end] >= '0' && fps_str[end] <= '9') {
+        ++end;
+    }
+    std::uint32_t parsed = 0u;
+    const auto res = std::from_chars(fps_str.data() + pos, fps_str.data() + end, parsed);
+    if (res.ec != std::errc{} || res.ptr == fps_str.data() + pos) {
+        return 60u;
+    }
+    return std::clamp(parsed, kMinTargetFps, kMaxTargetFps);
+}
+
+[[nodiscard]] inline std::string normalize_target_framerate(std::string_view fps) {
+    return std::format("{} FPS", parse_clamped_target_fps_int(fps));
+}
+
+[[nodiscard]] inline bool is_valid_target_framerate_input(std::string_view fps_str) noexcept {
+    if (fps_str.empty() || fps_str.size() > 32) return false;
+    bool has_digit = false;
+    std::size_t pos = 0;
+    while (pos < fps_str.size() && (fps_str[pos] == ' ' || fps_str[pos] == '\t')) ++pos;
+    const std::size_t num_start = pos;
+    while (pos < fps_str.size() && fps_str[pos] >= '0' && fps_str[pos] <= '9') {
+        has_digit = true;
+        ++pos;
+    }
+    if (!has_digit) return false;
+    std::uint32_t parsed = 0u;
+    const auto res = std::from_chars(fps_str.data() + num_start, fps_str.data() + pos, parsed);
+    if (res.ec != std::errc{} || parsed < kMinTargetFps || parsed > kMaxTargetFps) return false;
+    while (pos < fps_str.size() && (fps_str[pos] == ' ' || fps_str[pos] == '\t')) ++pos;
+    if (pos == fps_str.size()) return true;
+    std::string suffix(fps_str.substr(pos));
+    for (char& ch : suffix) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    while (!suffix.empty() && (suffix.back() == ' ' || suffix.back() == '\t')) suffix.pop_back();
+    return suffix == "fps";
+}
+
+[[nodiscard]] inline const char* sim_tier_key_for_fps(std::uint32_t fps) noexcept {
+    return (fps < 45u) ? "target_30_sim" : "target_60_sim";
+}
+
+[[nodiscard]] inline std::string guest_options_to_write(std::string_view host_options, std::string_view fallback) {
+    return std::string(host_options.empty() ? fallback : host_options);
+}
+
+[[nodiscard]] inline std::string_view select_singleplayer_options_source(
+    std::string_view live_profile_options,
+    std::string_view disk_profile_options) noexcept
+{
+    if (!live_profile_options.empty()) return live_profile_options;
+    return disk_profile_options;
+}
+
+[[nodiscard]] inline std::string strip_splitscreen_only_options(std::string_view options_str) {
+    std::string out;
+    std::size_t at = 0;
+    while (at <= options_str.size()) {
+        const std::size_t sep = options_str.find('|', at);
+        const std::size_t end = (sep == std::string_view::npos) ? options_str.size() : sep;
+        const std::string_view part = options_str.substr(at, end - at);
+        at = end + 1;
+        if (part.empty()) continue;
+        const std::size_t semi = part.find(';');
+        const std::string_view name = (semi == std::string_view::npos) ? part : part.substr(0, semi);
+        if (name == "SplitscreenTargetFPS" || name.starts_with("SplitscreenHDR_")) {
+            continue;
+        }
+        if (!out.empty()) out.push_back('|');
+        out.append(part);
+    }
+    return out;
+}
+
+// Redirects a singleplayer profile container path (\skate.™ or \skate.T) to \splitscreen.T
+// when splitscreen profile redirection is active on the Host, unless explicitly bypassed.
+[[nodiscard]] inline std::wstring redirect_splitscreen_profile_path(
+    std::wstring_view path,
+    bool redirect_active,
+    bool is_guest,
+    bool bypass_active)
+{
+    if (path.empty() || is_guest || !redirect_active || bypass_active) {
+        return {};
+    }
+    constexpr std::wstring_view kSkateTm = L"\\skate.\u2122";
+    constexpr std::wstring_view kSkateT = L"\\skate.T";
+    std::size_t pos = path.find(kSkateTm);
+    std::size_t len = kSkateTm.size();
+    if (pos == std::wstring_view::npos) {
+        pos = path.find(kSkateT);
+        len = kSkateT.size();
+    }
+    if (pos == std::wstring_view::npos) {
+        return {};
+    }
+    std::wstring result(path);
+    result.replace(pos, len, L"\\splitscreen.T");
+    return result;
+}
+
+inline constexpr std::string_view kExternalSessionBlockedMessage =
+    "[Error] Cannot host or join external sessions while splitscreen is active. Despawn guests first.";
+inline constexpr std::string_view kMultiplayerDisabledBySplitscreenTooltip =
+    "Disabled while splitscreen is active. Despawn guests to play online.";
+inline constexpr std::string_view kSteamInviteBlockedToast =
+    "Cannot join online lobby while splitscreen is active.";
+
+// Blocks external online session commands while splitscreen is active. Local loopback
+// host/join runs exclusively through the internal *_local_loopback APIs (never via string
+// matching on port or IP arguments).
+[[nodiscard]] inline bool is_session_command_allowed(
+    std::string_view action,
+    [[maybe_unused]] std::string_view argument,
+    std::uint32_t active_guests,
+    bool is_guest = false) noexcept
+{
+    if (active_guests == 0 && !is_guest) return true;
+    if (action == "host" || action == "host-config" || action == "join" ||
+        action == "rejoin" || action == "join-lobby" || action == "join-friend-lobby") {
+        return false;
+    }
+    return true;
+}
+
+[[nodiscard]] inline bool should_suppress_online_presence(std::uint32_t active_guests, bool is_guest = false) noexcept {
+    return (active_guests > 0) || is_guest;
+}
+
+[[nodiscard]] inline bool should_allow_incoming_online_invite(std::uint32_t active_guests, bool is_guest = false) noexcept {
+    return (active_guests == 0) && !is_guest;
 }
 
 } // namespace dingosdk::splitscreen

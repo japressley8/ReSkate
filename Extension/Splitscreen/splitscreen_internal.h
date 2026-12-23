@@ -5,6 +5,7 @@
 #include "Engine/Core/Platform/path_text.h"
 #include <atomic>
 #include <cstdint>
+#include <filesystem>
 #include <format>
 #include <memory>
 #include <mutex>
@@ -121,6 +122,28 @@ struct ServiceContext {
     bool loopback_host_active{false};
     std::uint32_t last_ipc_sequence{0};
     std::uint32_t last_seen_grab_sequence{0};
+
+    // Graphics profile & per-monitor HDR state
+    std::string graphics_preset{"Low"};
+    std::string target_framerate{"60 FPS"};
+    std::string options_str;
+    std::vector<std::string> discovered_presets;
+    bool show_fps{false};
+    std::array<bool, kMaxMonitors> monitor_hdr{false, false, false, false};
+    bool hdr_initialized{false};
+    bool splitscreen_profile_active{false};
+    bool graphics_overridden{false};
+    bool preset_apply_pending{false};
+    std::uint32_t fps_reapply_ticks{0};
+    std::string saved_sp_preset;
+    std::string saved_sp_target_framerate;
+    std::string saved_sp_options_str;
+    std::string saved_sp_raw_options_str;
+    bool saved_sp_hdr{false};
+    std::filesystem::file_time_type last_ss_profile_write_time{};
+    std::atomic<bool> pending_preset_update{false};
+    std::atomic<bool> pending_fps_update{false};
+    std::atomic<bool> pending_hdr_display_reinit{false};
 };
 
 ServiceContext& ctx() noexcept;
@@ -145,6 +168,7 @@ extern std::atomic<bool> g_splitscreen_enabled;
 extern std::atomic<std::uint32_t> g_active_guest_count;
 extern std::atomic<AudioMode> g_audio_mode;
 extern std::atomic<bool> g_shared_monitor_tile;
+extern std::atomic<bool> g_show_fps;
 
 inline std::size_t active_guest_count(const ServiceContext& c) noexcept {
     std::size_t count = 0;
@@ -273,5 +297,14 @@ void parse_command_line(ServiceContext& c) noexcept;
 bool is_singleplayer_freeskate() noexcept;
 void begin_guest_dropout_exit(unsigned next_state) noexcept;
 bool try_teleport_guest_to_p1(std::uint32_t slot) noexcept;
+
+// Graphics helpers (splitscreen_graphics.cpp)
+bool detect_system_hdr() noexcept;
+std::size_t resolve_target_monitor_index_for_slot(const ServiceContext& c, std::uint32_t slot) noexcept;
+std::size_t resolve_target_monitor_index(const ServiceContext& c, bool for_guest) noexcept;
+bool resolve_hdr_for_slot(const ServiceContext& c, std::uint32_t slot) noexcept;
+bool resolve_hdr_for_role(const ServiceContext& c, bool for_guest) noexcept;
+const char* fps_to_tier_key(std::string_view fps) noexcept;
+void restore_graphics_overrides(ServiceContext& c) noexcept;
 
 } // namespace dingosdk::splitscreen::detail

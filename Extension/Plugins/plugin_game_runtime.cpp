@@ -2996,19 +2996,45 @@ public:
         return done > 32 ? std::string{} : std::string("the folder could not be opened");
     }
     bool graphics_apply_tier_setting(std::string_view key, std::string_view value) override {
+        if (dingosdk::splitscreen::is_enabled() || dingosdk::splitscreen::is_splitscreen_active() ||
+            dingosdk::splitscreen::is_splitscreen_profile_active()) {
+            return dingosdk::splitscreen::splitscreen_apply_tier_setting(key, value);
+        }
         return dingosdk::apply_tier_user_setting(key, value);
     }
     std::string graphics_read_tier_setting(std::string_view key) override {
+        if (dingosdk::splitscreen::is_enabled() || dingosdk::splitscreen::is_splitscreen_active() ||
+            dingosdk::splitscreen::is_splitscreen_profile_active()) {
+            return dingosdk::splitscreen::splitscreen_read_tier_setting(key);
+        }
         return dingosdk::read_tier_user_setting(key);
     }
     void graphics_request_tier_rebuild() override {
         dingosdk::request_tier_rebuild(false);
     }
     std::vector<std::string> graphics_presets() override {
+        if (dingosdk::splitscreen::is_enabled() || dingosdk::splitscreen::is_splitscreen_active()) {
+            return dingosdk::splitscreen::get_graphics_presets();
+        }
         return dingosdk::discovered_graphics_presets();
     }
     bool graphics_monitor_windows_hdr(std::size_t monitor) override {
         return dingosdk::is_monitor_windows_hdr_enabled(monitor);
+    }
+    std::string graphics_get_preset() override { return dingosdk::splitscreen::get_graphics_preset(); }
+    void graphics_set_preset(std::string_view preset) override { dingosdk::splitscreen::set_graphics_preset(preset); }
+    std::string graphics_get_target_framerate() override { return dingosdk::splitscreen::get_target_framerate(); }
+    void graphics_set_target_framerate(std::string_view fps) override { dingosdk::splitscreen::set_target_framerate(fps); }
+    bool graphics_is_show_fps() override { return dingosdk::splitscreen::is_show_fps(); }
+    void graphics_set_show_fps(bool show) override { dingosdk::splitscreen::set_show_fps(show); }
+    bool graphics_is_hdr_enabled() override { return dingosdk::splitscreen::is_hdr_enabled(); }
+    bool graphics_is_monitor_hdr(std::size_t monitor) override { return dingosdk::splitscreen::is_monitor_hdr_enabled(monitor); }
+    void graphics_set_monitor_hdr(std::size_t monitor, bool enabled) override {
+        dingosdk::splitscreen::set_monitor_hdr_enabled(monitor, enabled);
+    }
+    bool graphics_is_splitscreen_profile_active() override { return dingosdk::splitscreen::is_splitscreen_profile_active(); }
+    void graphics_set_splitscreen_profile_active(bool active) override {
+        dingosdk::splitscreen::set_splitscreen_profile_active(active);
     }
     void splitscreen_enable(bool on) override { dingosdk::splitscreen::set_enabled(on); }
     bool splitscreen_is_enabled() override { return dingosdk::splitscreen::is_enabled(); }
@@ -3022,6 +3048,7 @@ public:
     }
     std::uint32_t splitscreen_active_guest_count() override { return dingosdk::splitscreen::active_guest_count(); }
     std::uint32_t splitscreen_active_player_count() override { return dingosdk::splitscreen::active_player_count(); }
+    bool splitscreen_is_join_prompt_armed() override { return dingosdk::splitscreen::is_join_prompt_armed(); }
     bool splitscreen_is_guest() override { return dingosdk::splitscreen::is_guest(); }
     std::uint32_t splitscreen_guest_slot() override { return dingosdk::splitscreen::guest_slot(); }
     bool splitscreen_is_active() override { return dingosdk::splitscreen::is_splitscreen_active(); }

@@ -2,6 +2,7 @@
 #include "steam_lanes.h"
 #include "Extension/Multiplayer/Net/wire_codec.h"
 #if defined(_WIN32) && !defined(DINGOSDK_SERVER)
+#include "Extension/Boot/offline_steam.h"
 #include "Extension/Multiplayer/Net/local_loopback_transport.h"
 #endif
 #include "Engine/Core/Platform/launcher_support.h"
@@ -1053,7 +1054,12 @@ std::vector<TransportLink> SteamTransport::links() {
 std::string SteamTransport::name(std::uint64_t id) {
     auto &p = *impl_;
 #if defined(_WIN32) && !defined(DINGOSDK_SERVER)
-    if (p.local_loopback) return "Player " + std::to_string(id);
+    if (p.local_loopback) {
+        if (id == offline_steam::guest_steam_id(1)) return "Player 2";
+        if (id == offline_steam::guest_steam_id(2)) return "Player 3";
+        if (id == offline_steam::guest_steam_id(3)) return "Player 4";
+        if (!p.friends) return "Player 1";
+    }
 #endif
     if (!p.friends || !id)
         return {};
@@ -1086,6 +1092,10 @@ std::string SteamTransport::name(std::uint64_t id) {
             c = ' ';
     if (text == "[unknown]")
         text.clear();
+#if defined(_WIN32) && !defined(DINGOSDK_SERVER)
+    if (p.local_loopback && (text.empty() || text == "Unknown Player"))
+        text = "Player 1";
+#endif
     if (p.names.size() >= 1024)
         p.names.clear();
     p.names[id] = {text, now + (text.empty() ? 1000U : 10000U)};

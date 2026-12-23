@@ -60,11 +60,38 @@ void install_focus_hooks() noexcept;
 bool is_guest_spawned(std::uint32_t slot) noexcept;
 std::uint32_t active_guest_count() noexcept;
 std::uint32_t active_player_count() noexcept;
+bool is_join_prompt_armed() noexcept;
 void spawn_guest(std::uint32_t slot, std::uint32_t pad_slot = 0) noexcept;
 void despawn_guest(std::uint32_t slot) noexcept;
 void despawn_all_guests() noexcept;
 void dropout() noexcept;
 void teleport_guest_to_p1(std::uint32_t slot) noexcept;
+
+// Graphics profile & per-monitor HDR
+std::string get_graphics_preset() noexcept;
+void set_graphics_preset(std::string_view preset) noexcept;
+std::vector<std::string> get_graphics_presets() noexcept;
+void set_discovered_presets(const std::vector<std::string>& presets) noexcept;
+std::string get_target_framerate() noexcept;
+void set_target_framerate(std::string_view fps) noexcept;
+bool is_show_fps() noexcept;
+void set_show_fps(bool show) noexcept;
+bool is_hdr_enabled() noexcept;
+bool is_monitor_hdr_enabled(std::size_t monitor_index) noexcept;
+void set_monitor_hdr_enabled(std::size_t monitor_index, bool enabled) noexcept;
+bool is_splitscreen_profile_active() noexcept;
+void set_splitscreen_profile_active(bool active) noexcept;
+SplitscreenGraphicsState get_splitscreen_graphics_state(bool force_disk_load = false) noexcept;
+void set_splitscreen_graphics_state(const SplitscreenGraphicsState& state) noexcept;
+void apply_splitscreen_graphics_preset(std::string_view preset) noexcept;
+bool apply_profile_container_settings(bool splitscreen) noexcept;
+bool splitscreen_apply_tier_setting(std::string_view key, std::string_view value) noexcept;
+std::string splitscreen_read_tier_setting(std::string_view key) noexcept;
+void prepare_guest_data_container(
+    std::uint32_t slot,
+    bool want_hdr,
+    std::string_view preset,
+    std::string_view options_str = {}) noexcept;
 
 // Gamepad routing & XInput slot virtualization
 bool remap_pad_slot(unsigned long query_slot, unsigned long& physical_slot) noexcept;

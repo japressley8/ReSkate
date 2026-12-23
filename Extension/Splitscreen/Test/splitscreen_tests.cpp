@@ -147,6 +147,44 @@ void test_paths_guards_and_helpers() {
     const wchar_t raw_env[] = L"=C:=C:\\foo\0=ExitCode=00000000\0FOO=BAR\0\0";
     const auto parsed = parse_environment_block(raw_env);
     expect(parsed.count(L"=C:") == 1 && parsed.count(L"=ExitCode") == 0 && parsed.at(L"FOO") == L"BAR", "env block parsing");
+
+    // Profile container redirect, graphics options/FPS helpers, online lockout & presence.
+    expect(redirect_splitscreen_profile_path(L"C:\\data\\2\\skate.T\\DATA", true, false, false) ==
+           L"C:\\data\\2\\splitscreen.T\\DATA", "profile redirect skate.T");
+    expect(redirect_splitscreen_profile_path(L"C:\\data\\2\\skate.\u2122\\DATA", true, false, false) ==
+           L"C:\\data\\2\\splitscreen.T\\DATA", "profile redirect skate.TM");
+    expect(redirect_splitscreen_profile_path(L"C:\\data\\2\\skate.T\\DATA", false, false, false).empty(),
+           "profile redirect off");
+    expect(redirect_splitscreen_profile_path(L"C:\\data\\2\\skate.T\\DATA", true, true, false).empty(),
+           "profile redirect skipped on guest");
+    expect(redirect_splitscreen_profile_path(L"C:\\data\\2\\skate.T\\DATA", true, false, true).empty(),
+           "profile redirect skipped on bypass");
+    expect(select_singleplayer_options_source("live", "disk") == "live", "prefer live SP options");
+    expect(select_singleplayer_options_source("", "disk") == "disk", "fallback disk SP options");
+    expect(strip_splitscreen_only_options("VSync;v_sync_off|SplitscreenTargetFPS;90|SplitscreenHDR_M1;1|Mesh Quality;mesh_quality_high") ==
+           "VSync;v_sync_off|Mesh Quality;mesh_quality_high", "strip splitscreen-only options");
+    expect(guest_options_to_write("host_opts", "fallback") == "host_opts", "guest options prefer host");
+    expect(guest_options_to_write("", "fallback") == "fallback", "guest options fallback");
+    expect(parse_clamped_target_fps_int("15 FPS") == 30u && parse_clamped_target_fps_int("500 FPS") == 240u &&
+           parse_clamped_target_fps_int("90 FPS") == 90u && parse_clamped_target_fps_int("bogus") == 60u, "fps clamp");
+    expect(normalize_target_framerate("144") == "144 FPS", "fps normalize");
+    expect(is_valid_target_framerate_input("60 FPS") && is_valid_target_framerate_input("120") &&
+           !is_valid_target_framerate_input("15 FPS") && !is_valid_target_framerate_input("60;rm") &&
+           !is_valid_target_framerate_input("300 FPS"), "fps input validation");
+    expect(std::string_view(sim_tier_key_for_fps(30u)) == "target_30_sim" &&
+           std::string_view(sim_tier_key_for_fps(60u)) == "target_60_sim", "sim tier key");
+    expect(preset_to_level("Low") == 0 && preset_to_level("Medium") == 1 &&
+           preset_to_level("High") == 2 && preset_to_level("Ultra") == 3, "preset to level");
+    expect(is_session_command_allowed("host", "", 0, false), "host allowed in 1P");
+    expect(!is_session_command_allowed("host", "25200", 1, false), "host blocked with active guest");
+    expect(!is_session_command_allowed("join", "127.0.0.1:25200", 1, false), "string join loopback bypass blocked");
+    expect(!is_session_command_allowed("join-lobby", "123", 0, true), "guest join-lobby blocked");
+    expect(is_session_command_allowed("stop", "", 1, false) && is_session_command_allowed("tp", "1", 0, true),
+           "stop and tp allowed in splitscreen");
+    expect(should_suppress_online_presence(1, false) && should_suppress_online_presence(0, true) &&
+           !should_suppress_online_presence(0, false), "suppress online presence");
+    expect(!should_allow_incoming_online_invite(1, false) && !should_allow_incoming_online_invite(0, true) &&
+           should_allow_incoming_online_invite(0, false), "block incoming invites");
 }
 
 } // namespace

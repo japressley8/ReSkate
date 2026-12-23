@@ -1697,6 +1697,17 @@ public:
     virtual void graphics_request_tier_rebuild() {}
     virtual std::vector<std::string> graphics_presets() { return {"Low", "Medium", "High", "Ultra"}; }
     virtual bool graphics_monitor_windows_hdr(std::size_t /*monitor*/) { return false; }
+    virtual std::string graphics_get_preset() { return "Low"; }
+    virtual void graphics_set_preset(std::string_view /*preset*/) {}
+    virtual std::string graphics_get_target_framerate() { return "60 FPS"; }
+    virtual void graphics_set_target_framerate(std::string_view /*fps*/) {}
+    virtual bool graphics_is_show_fps() { return false; }
+    virtual void graphics_set_show_fps(bool /*show*/) {}
+    virtual bool graphics_is_hdr_enabled() { return false; }
+    virtual bool graphics_is_monitor_hdr(std::size_t /*monitor*/) { return false; }
+    virtual void graphics_set_monitor_hdr(std::size_t /*monitor*/, bool /*enabled*/) {}
+    virtual bool graphics_is_splitscreen_profile_active() { return false; }
+    virtual void graphics_set_splitscreen_profile_active(bool /*active*/) {}
     // Local co-op lifecycle, window layout, pad routing, and audio routing (plugin_api_splitscreen.cpp).
     struct SplitscreenMonitorInfo {
         std::size_t index{};
@@ -1713,6 +1724,7 @@ public:
     virtual bool splitscreen_is_guest_spawned(std::uint32_t /*slot*/) { return false; }
     virtual std::uint32_t splitscreen_active_guest_count() { return 0; }
     virtual std::uint32_t splitscreen_active_player_count() { return 1; }
+    virtual bool splitscreen_is_join_prompt_armed() { return false; }
     virtual bool splitscreen_is_guest() { return false; }
     virtual std::uint32_t splitscreen_guest_slot() { return 0; }
     virtual bool splitscreen_is_active() { return false; }

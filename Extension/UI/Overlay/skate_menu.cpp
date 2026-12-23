@@ -145,14 +145,6 @@ float held_for() {
 // The item just drawn has the controller's or the keyboard's focus, shown. (After a click ImGui
 // keeps its focus on the item too, but hidden: the pointer then lights it as hovered instead.)
 bool nav_lit() { return ImGui::IsItemFocused() && ImGui::GetIO().NavVisible; }
-// A control's hover hint, wrapped into a box a few hundred pixels wide (a long one ran off the screen on one line).
-void hint_tooltip(const char* text) {
-    ImGui::BeginTooltip();
-    ImGui::PushTextWrapPos(ImGui::GetFontSize() * 28.0f);
-    ImGui::TextUnformatted(text);
-    ImGui::PopTextWrapPos();
-    ImGui::EndTooltip();
-}
 // The tile under a row: the focus blue under the focus, a lighter grey under the pointer, rough-cut
 // like the game's tiles.
 void row_frame(ImDrawList* draw, ImVec2 at, ImVec2 end, bool lit, bool hovered, bool disabled) {
@@ -661,6 +653,13 @@ void warn(const char* text) {
     ImGui::TextUnformatted(text);
     ImGui::PopTextWrapPos();
     ImGui::PopStyleColor();
+}
+void hint_tooltip(const char* text) {
+    ImGui::BeginTooltip();
+    ImGui::PushTextWrapPos(ImGui::GetFontSize() * 28.0f);
+    ImGui::TextUnformatted(text);
+    ImGui::PopTextWrapPos();
+    ImGui::EndTooltip();
 }
 bool choice(SkateMenu& menu, const char* id, int& selected, std::initializer_list<const char*> options, bool enabled,
             float total, std::initializer_list<const char*> tooltips) {

@@ -1,5 +1,6 @@
 #include "plugin_api.h"
 #include "plugin_game.h"
+#include "Extension/Splitscreen/splitscreen_model.h"
 #include "lua.h"
 #include "lualib.h"
 
@@ -52,9 +53,90 @@ static int get_graphics_presets(lua_State* L) {
 static int is_monitor_windows_hdr_enabled(lua_State* L) {
     auto& plugin = permitted(L, "graphics", "reskate.graphics.is_monitor_windows_hdr_enabled");
     const lua_Integer monitor = luaL_checkinteger(L, 1);
-    if (monitor < 0) luaL_argerror(L, 1, "monitor index must be non-negative");
+    if (monitor < 0 || monitor >= static_cast<lua_Integer>(splitscreen::kMaxMonitors))
+        luaL_argerror(L, 1, "monitor index must be 0..3");
     lua_pushboolean(L, game_of(plugin).graphics_monitor_windows_hdr(static_cast<std::size_t>(monitor)));
     return 1;
+}
+
+static int get_graphics_preset(lua_State* L) {
+    auto& plugin = permitted(L, "graphics", "reskate.graphics.get_graphics_preset");
+    const auto preset = game_of(plugin).graphics_get_preset();
+    lua_pushlstring(L, preset.data(), preset.size());
+    return 1;
+}
+
+static int set_graphics_preset(lua_State* L) {
+    auto& plugin = permitted(L, "graphics", "reskate.graphics.set_graphics_preset");
+    const std::string preset = checked_text(L, 1, 32, "the graphics preset");
+    if (!splitscreen::is_valid_graphics_preset(preset))
+        luaL_argerror(L, 1, "preset must be 'Low', 'Medium', 'High', 'Ultra', or 'Custom'");
+    game_of(plugin).graphics_set_preset(preset);
+    return 0;
+}
+
+static int get_target_framerate(lua_State* L) {
+    auto& plugin = permitted(L, "graphics", "reskate.graphics.get_target_framerate");
+    const auto fps = game_of(plugin).graphics_get_target_framerate();
+    lua_pushlstring(L, fps.data(), fps.size());
+    return 1;
+}
+
+static int set_target_framerate(lua_State* L) {
+    auto& plugin = permitted(L, "graphics", "reskate.graphics.set_target_framerate");
+    const std::string fps = checked_text(L, 1, 32, "the target framerate");
+    if (!splitscreen::is_valid_target_framerate_input(fps))
+        luaL_argerror(L, 1, "target framerate must be 30..240 FPS");
+    game_of(plugin).graphics_set_target_framerate(fps);
+    return 0;
+}
+
+static int is_show_fps(lua_State* L) {
+    auto& plugin = permitted(L, "graphics", "reskate.graphics.is_show_fps");
+    lua_pushboolean(L, game_of(plugin).graphics_is_show_fps());
+    return 1;
+}
+
+static int set_show_fps(lua_State* L) {
+    auto& plugin = permitted(L, "graphics", "reskate.graphics.set_show_fps");
+    game_of(plugin).graphics_set_show_fps(lua_toboolean(L, 1) != 0);
+    return 0;
+}
+
+static int is_hdr_enabled(lua_State* L) {
+    auto& plugin = permitted(L, "graphics", "reskate.graphics.is_hdr_enabled");
+    lua_pushboolean(L, game_of(plugin).graphics_is_hdr_enabled());
+    return 1;
+}
+
+static int is_monitor_hdr_enabled(lua_State* L) {
+    auto& plugin = permitted(L, "graphics", "reskate.graphics.is_monitor_hdr_enabled");
+    const lua_Integer monitor = luaL_checkinteger(L, 1);
+    if (monitor < 0 || monitor >= static_cast<lua_Integer>(splitscreen::kMaxMonitors))
+        luaL_argerror(L, 1, "monitor index must be 0..3");
+    lua_pushboolean(L, game_of(plugin).graphics_is_monitor_hdr(static_cast<std::size_t>(monitor)));
+    return 1;
+}
+
+static int set_monitor_hdr_enabled(lua_State* L) {
+    auto& plugin = permitted(L, "graphics", "reskate.graphics.set_monitor_hdr_enabled");
+    const lua_Integer monitor = luaL_checkinteger(L, 1);
+    if (monitor < 0 || monitor >= static_cast<lua_Integer>(splitscreen::kMaxMonitors))
+        luaL_argerror(L, 1, "monitor index must be 0..3");
+    game_of(plugin).graphics_set_monitor_hdr(static_cast<std::size_t>(monitor), lua_toboolean(L, 2) != 0);
+    return 0;
+}
+
+static int is_splitscreen_profile_active(lua_State* L) {
+    auto& plugin = permitted(L, "graphics", "reskate.graphics.is_splitscreen_profile_active");
+    lua_pushboolean(L, game_of(plugin).graphics_is_splitscreen_profile_active());
+    return 1;
+}
+
+static int set_splitscreen_profile_active(lua_State* L) {
+    auto& plugin = permitted(L, "graphics", "reskate.graphics.set_splitscreen_profile_active");
+    game_of(plugin).graphics_set_splitscreen_profile_active(lua_toboolean(L, 1) != 0);
+    return 0;
 }
 
 } // namespace
@@ -66,6 +148,17 @@ void install_graphics_api([[maybe_unused]] Plugin& plugin, lua_State* L) {
         {"request_tier_rebuild", request_tier_rebuild},
         {"get_graphics_presets", get_graphics_presets},
         {"is_monitor_windows_hdr_enabled", is_monitor_windows_hdr_enabled},
+        {"get_graphics_preset", get_graphics_preset},
+        {"set_graphics_preset", set_graphics_preset},
+        {"get_target_framerate", get_target_framerate},
+        {"set_target_framerate", set_target_framerate},
+        {"is_show_fps", is_show_fps},
+        {"set_show_fps", set_show_fps},
+        {"is_hdr_enabled", is_hdr_enabled},
+        {"is_monitor_hdr_enabled", is_monitor_hdr_enabled},
+        {"set_monitor_hdr_enabled", set_monitor_hdr_enabled},
+        {"is_splitscreen_profile_active", is_splitscreen_profile_active},
+        {"set_splitscreen_profile_active", set_splitscreen_profile_active},
     });
 }
 

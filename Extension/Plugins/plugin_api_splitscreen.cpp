@@ -96,6 +96,12 @@ static int proc_active_player_count(lua_State* L) {
     return 1;
 }
 
+static int proc_is_join_prompt_armed(lua_State* L) {
+    auto& plugin = permitted(L, "process", "reskate.process.is_join_prompt_armed");
+    lua_pushboolean(L, game_of(plugin).splitscreen_is_join_prompt_armed());
+    return 1;
+}
+
 static int proc_is_guest(lua_State* L) {
     auto& plugin = permitted(L, "process", "reskate.process.is_guest");
     lua_pushboolean(L, game_of(plugin).splitscreen_is_guest());
@@ -305,6 +311,7 @@ void install_splitscreen_api([[maybe_unused]] Plugin& plugin, lua_State* L) {
         {"is_guest_spawned", proc_is_guest_spawned},
         {"active_guest_count", proc_active_guest_count},
         {"active_player_count", proc_active_player_count},
+        {"is_join_prompt_armed", proc_is_join_prompt_armed},
         {"is_guest", proc_is_guest},
         {"guest_slot", proc_guest_slot},
         {"is_active", proc_is_active},

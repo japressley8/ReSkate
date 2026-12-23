@@ -8,6 +8,12 @@
 #include <mutex>
 #include <Windows.h>
 
+#ifndef PROCESS_POWER_THROTTLING_CURRENT_VERSION
+#define PROCESS_POWER_THROTTLING_CURRENT_VERSION 1
+#define PROCESS_POWER_THROTTLING_EXECUTION_SPEED 0x1
+#define PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION 0x4
+#endif
+
 namespace dingosdk::splitscreen {
 namespace detail {
 
@@ -31,6 +37,7 @@ std::atomic<bool> g_splitscreen_enabled{false};
 std::atomic<std::uint32_t> g_active_guest_count{0};
 std::atomic<AudioMode> g_audio_mode{AudioMode::full_both};
 std::atomic<bool> g_shared_monitor_tile{false};
+std::atomic<bool> g_show_fps{false};
 
 ServiceContext& ctx() noexcept {
     static ServiceContext instance;
@@ -92,6 +99,20 @@ void ensure_host_resources_locked(ServiceContext& c) noexcept {
 
     c.job_object = create_child_job_object();
 
+    // Disable Windows EcoQoS / Power Throttling while splitscreen is active so Host keeps
+    // foreground-equivalent scheduling alongside guest windows.
+    using PFN_SetProcessInformation = BOOL(WINAPI*)(HANDLE, PROCESS_INFORMATION_CLASS, LPVOID, DWORD);
+    if (HMODULE k32 = GetModuleHandleW(L"kernel32.dll")) {
+        if (auto pfn = reinterpret_cast<PFN_SetProcessInformation>(GetProcAddress(k32, "SetProcessInformation"))) {
+            PROCESS_POWER_THROTTLING_STATE throttling{};
+            throttling.Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION;
+            throttling.ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED | PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION;
+            throttling.StateMask = 0;
+            pfn(GetCurrentProcess(), ProcessPowerThrottling, &throttling, sizeof(throttling));
+        }
+    }
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+
     // Reset ReSkate_Guest.log once per Host splitscreen activation so guest logs stay bounded.
     try {
         const auto log_status = logging::status();
@@ -131,6 +152,14 @@ void ensure_host_resources_locked(ServiceContext& c) noexcept {
             c.ipc_state->verbose_logging = c.verbose_logging;
             c.ipc_state->player_count = 1;
             c.ipc_state->host_monitor_index = c.host_monitor_index;
+            c.ipc_state->show_fps = c.show_fps;
+            c.ipc_state->splitscreen_profile_active = c.splitscreen_profile_active;
+            strncpy_s(c.ipc_state->graphics_preset, c.graphics_preset.c_str(), sizeof(c.ipc_state->graphics_preset) - 1);
+            strncpy_s(c.ipc_state->target_framerate, c.target_framerate.c_str(), sizeof(c.ipc_state->target_framerate) - 1);
+            strncpy_s(c.ipc_state->options_str, c.options_str.c_str(), sizeof(c.ipc_state->options_str) - 1);
+            for (std::size_t m = 0; m < kMaxMonitors; ++m) {
+                c.ipc_state->monitor_hdr[m] = c.monitor_hdr[m];
+            }
             for (std::size_t i = 0; i < 4; ++i) {
                 c.ipc_state->player_monitors[i] = c.player_monitors[i];
                 c.ipc_state->active_slots[i] = (i == 0);
@@ -316,6 +345,12 @@ std::uint32_t active_player_count() noexcept {
     auto& c = ctx();
     std::lock_guard lock(c.mutex);
     return static_cast<std::uint32_t>(total_active_players(c));
+}
+
+bool is_join_prompt_armed() noexcept {
+    auto& c = ctx();
+    std::lock_guard lock(c.mutex);
+    return c.join_prompt.is_armed();
 }
 
 } // namespace dingosdk::splitscreen

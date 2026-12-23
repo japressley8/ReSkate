@@ -159,6 +159,21 @@ void write_file(const fs::path& path, const Bytes& bytes) {
         }
     }
     if (!MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        // Fallback if Skate.exe holds the file open without FILE_SHARE_DELETE.
+        HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+            nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (file != INVALID_HANDLE_VALUE) {
+            SetFilePointer(file, 0, nullptr, FILE_BEGIN);
+            DWORD written = 0;
+            const BOOL ok = WriteFile(file, bytes.data(), static_cast<DWORD>(bytes.size()), &written, nullptr);
+            if (ok && written == bytes.size()) {
+                SetEndOfFile(file);
+                CloseHandle(file);
+                DeleteFileW(temporary.c_str());
+                return;
+            }
+            CloseHandle(file);
+        }
         DeleteFileW(temporary.c_str());
         fail("Cannot replace the game's settings file; close skate. first");
     }
@@ -521,11 +536,25 @@ Saved load(const fs::path& root) {
     Saved saved;
     fs::file_time_type newest{};
     std::error_code error;
+    // Allow passing a container directory directly (e.g. <account>\<title>\splitscreen.T).
+    std::error_code direct_missing;
+    if (fs::is_regular_file(root / L"DATA", direct_missing) && fs::is_regular_file(root / L"INDEX", direct_missing)) {
+        try {
+            auto values = read_values({read_file(root / L"DATA"), read_file(root / L"INDEX")});
+            const auto options = values.find(options_key);
+            if (options != values.end() && std::holds_alternative<std::string>(options->second)) {
+                saved.values = std::move(values);
+                saved.folders.push_back(root);
+                return saved;
+            }
+        } catch (const std::exception&) {
+        }
+    }
     // data\<account>\<title>\<container>\{DATA, INDEX}
     for (fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, error), end; !error && it != end;
          it.increment(error)) {
-        if (it.depth() > 2) { it.disable_recursion_pending(); continue; }
-        if (it.depth() != 2 || !it->is_directory(error)) continue;
+        if (it.depth() > 3) { it.disable_recursion_pending(); continue; }
+        if (!it->is_directory(error)) continue;
         const auto folder = it->path();
         std::error_code missing;
         if (!fs::is_regular_file(folder / L"DATA", missing) || !fs::is_regular_file(folder / L"INDEX", missing)) continue;

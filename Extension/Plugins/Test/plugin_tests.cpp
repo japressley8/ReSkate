@@ -1859,6 +1859,24 @@ struct FakeGame final : Game {
     bool graphics_monitor_windows_hdr(std::size_t monitor) override {
         return monitor < monitor_hdr.size() ? monitor_hdr[monitor] : false;
     }
+    std::string gfx_preset{"Low"};
+    std::string gfx_fps{"60 FPS"};
+    bool gfx_show_fps{};
+    bool gfx_profile_active{};
+    std::array<bool, 4> gfx_monitor_hdr{true, false, false, false};
+    std::string graphics_get_preset() override { return gfx_preset; }
+    void graphics_set_preset(std::string_view preset) override { gfx_preset = std::string(preset); }
+    std::string graphics_get_target_framerate() override { return gfx_fps; }
+    void graphics_set_target_framerate(std::string_view fps) override { gfx_fps = std::string(fps); }
+    bool graphics_is_show_fps() override { return gfx_show_fps; }
+    void graphics_set_show_fps(bool show) override { gfx_show_fps = show; }
+    bool graphics_is_hdr_enabled() override { return gfx_monitor_hdr[0]; }
+    bool graphics_is_monitor_hdr(std::size_t monitor) override { return monitor < 4 ? gfx_monitor_hdr[monitor] : false; }
+    void graphics_set_monitor_hdr(std::size_t monitor, bool enabled) override {
+        if (monitor < 4) gfx_monitor_hdr[monitor] = enabled;
+    }
+    bool graphics_is_splitscreen_profile_active() override { return gfx_profile_active; }
+    void graphics_set_splitscreen_profile_active(bool active) override { gfx_profile_active = active; }
     bool ss_enabled{};
     bool ss_verbose{};
     bool ss_rumble{true};
@@ -1885,6 +1903,7 @@ struct FakeGame final : Game {
     bool splitscreen_is_guest_spawned(std::uint32_t slot) override { return ss_last_spawned_slot == slot; }
     std::uint32_t splitscreen_active_guest_count() override { return ss_last_spawned_slot ? 1u : 0u; }
     std::uint32_t splitscreen_active_player_count() override { return ss_last_spawned_slot ? 2u : 1u; }
+    bool splitscreen_is_join_prompt_armed() override { return true; }
     bool splitscreen_is_guest() override { return false; }
     std::uint32_t splitscreen_guest_slot() override { return 0; }
     bool splitscreen_is_active() override { return ss_last_spawned_slot != 0; }
@@ -9523,6 +9542,23 @@ void plugins_use_graphics_api_only_with_permission() {
             assert(not pcall(reskate.graphics.apply_tier_setting, "Bad;Key", "texture_quality_low"))
             assert(not pcall(reskate.graphics.apply_tier_setting, "Texture Quality", "bad|value"))
             assert(not pcall(reskate.graphics.apply_tier_setting, string.rep("x", 65), "low"))
+            reskate.graphics.set_graphics_preset("High")
+            assert(reskate.graphics.get_graphics_preset() == "High")
+            assert(not pcall(reskate.graphics.set_graphics_preset, "InvalidPreset"))
+            reskate.graphics.set_target_framerate("120 FPS")
+            assert(reskate.graphics.get_target_framerate() == "120 FPS")
+            assert(not pcall(reskate.graphics.set_target_framerate, "15 FPS"))
+            assert(not pcall(reskate.graphics.set_target_framerate, "900 FPS"))
+            assert(not pcall(reskate.graphics.set_target_framerate, "60;evil"))
+            reskate.graphics.set_show_fps(true)
+            assert(reskate.graphics.is_show_fps() == true)
+            assert(reskate.graphics.is_hdr_enabled() == true)
+            reskate.graphics.set_monitor_hdr_enabled(1, true)
+            assert(reskate.graphics.is_monitor_hdr_enabled(1) == true)
+            assert(not pcall(reskate.graphics.is_monitor_hdr_enabled, 4))
+            assert(not pcall(reskate.graphics.set_monitor_hdr_enabled, -1, true))
+            reskate.graphics.set_splitscreen_profile_active(true)
+            assert(reskate.graphics.is_splitscreen_profile_active() == true)
             reskate.log("gfx ok")
         )", R"("graphics")"),
         script("gfx-denied", R"(
@@ -9531,6 +9567,17 @@ void plugins_use_graphics_api_only_with_permission() {
             assert(not pcall(reskate.graphics.request_tier_rebuild))
             assert(not pcall(reskate.graphics.get_graphics_presets))
             assert(not pcall(reskate.graphics.is_monitor_windows_hdr_enabled, 0))
+            assert(not pcall(reskate.graphics.get_graphics_preset))
+            assert(not pcall(reskate.graphics.set_graphics_preset, "Ultra"))
+            assert(not pcall(reskate.graphics.get_target_framerate))
+            assert(not pcall(reskate.graphics.set_target_framerate, "60 FPS"))
+            assert(not pcall(reskate.graphics.is_show_fps))
+            assert(not pcall(reskate.graphics.set_show_fps, true))
+            assert(not pcall(reskate.graphics.is_hdr_enabled))
+            assert(not pcall(reskate.graphics.is_monitor_hdr_enabled, 0))
+            assert(not pcall(reskate.graphics.set_monitor_hdr_enabled, 0, true))
+            assert(not pcall(reskate.graphics.is_splitscreen_profile_active))
+            assert(not pcall(reskate.graphics.set_splitscreen_profile_active, true))
             reskate.log("gfx denied")
         )", R"("chat.local")")
     });
@@ -9553,6 +9600,7 @@ void plugins_use_splitscreen_apis_only_with_permission() {
             assert(reskate.process.is_guest_spawned(2) == true)
             assert(reskate.process.active_guest_count() == 1)
             assert(reskate.process.active_player_count() == 2)
+            assert(reskate.process.is_join_prompt_armed() == true)
             assert(reskate.process.is_active() == true)
             assert(reskate.process.is_guest() == false)
             assert(reskate.process.guest_slot() == 0)
@@ -9605,6 +9653,7 @@ void plugins_use_splitscreen_apis_only_with_permission() {
             assert(not pcall(reskate.process.spawn_guest, 1, 1))
             assert(not pcall(reskate.process.despawn_all_guests))
             assert(not pcall(reskate.process.is_guest))
+            assert(not pcall(reskate.process.is_join_prompt_armed))
             assert(not pcall(reskate.window.set_layout, "vertical"))
             assert(not pcall(reskate.window.get_monitors_info))
             assert(not pcall(reskate.window.identify_monitors))

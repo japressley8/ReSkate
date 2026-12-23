@@ -64,6 +64,8 @@ using ResizeFn = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain*, UINT, UINT, UINT, 
 using Resize1Fn = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain3*, UINT, UINT, UINT, DXGI_FORMAT, UINT,
     const UINT*, IUnknown* const*);
 
+using SetColorSpace1Fn = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain3*, DXGI_COLOR_SPACE_TYPE);
+
 using DllNotificationFn = void(CALLBACK*)(ULONG, const void*, void*);
 
 using RegisterDllNotificationFn = LONG(NTAPI*)(ULONG, DllNotificationFn, void*, void**);
@@ -190,12 +192,12 @@ struct State {
     HANDLE stop_event = nullptr;
     HANDLE provider_event = nullptr;
     void* dll_notification_cookie = nullptr;
-    Hook factory, create, create_hwnd, present, present1, resize, resize1, fullscreen;
+    Hook factory, create, create_hwnd, present, present1, resize, resize1, fullscreen, set_color_space;
     // The same four of other swapchain implementations: DXGI's own under a wrapper the game
     // was given (Streamline's), which is what presents when something else presents for the
     // game (Intel's frame generation does).
     static constexpr std::size_t more_swapchains = 3;
-    std::array<Hook, more_swapchains> present_more, present1_more, resize_more, resize1_more;
+    std::array<Hook, more_swapchains> present_more, present1_more, resize_more, resize1_more, set_color_space_more;
     Hook clip_cursor, set_cursor_pos;
     std::vector<Binding> bindings;
     IUnknown* swapchain_identity = nullptr;

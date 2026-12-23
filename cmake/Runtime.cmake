@@ -307,6 +307,7 @@ add_library(dingosdk_runtime SHARED
     Extension/Splitscreen/splitscreen_input.cpp
     Extension/Splitscreen/splitscreen_windows.cpp
     Extension/Splitscreen/splitscreen_audio.cpp
+    Extension/Splitscreen/splitscreen_graphics.cpp
     Extension/Splitscreen/splitscreen_spawn.cpp
     Extension/Splitscreen/splitscreen_service.cpp
     Launcher/game_settings.cpp)

@@ -165,6 +165,48 @@ UINT prepare_resize_tearing_flags(IDXGISwapChain* chain, UINT flags, bool& added
     return flags;
 }
 
+bool is_hdr_color_space(DXGI_COLOR_SPACE_TYPE cs) noexcept {
+    return cs == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020 ||
+           cs == DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709;
+}
+
+bool is_swapchain_on_hdr_output(IDXGISwapChain* chain) noexcept {
+    if (!chain) return true;
+    ComPtr<IDXGIOutput> output;
+    ComPtr<IDXGIOutput6> output6;
+    DXGI_OUTPUT_DESC1 out_desc{};
+    if (SUCCEEDED(chain->GetContainingOutput(&output)) && output &&
+        SUCCEEDED(output.As(&output6)) && SUCCEEDED(output6->GetDesc1(&out_desc))) {
+        return out_desc.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
+    }
+    return true;
+}
+
+HRESULT handle_set_color_space1(const Hook& hook, IDXGISwapChain3* chain,
+    DXGI_COLOR_SPACE_TYPE color_space) {
+    DXGI_COLOR_SPACE_TYPE call_cs = color_space;
+    if (dingosdk::splitscreen::is_unfocused_render_enabled()) {
+        DXGI_SWAP_CHAIN_DESC desc{};
+        const DXGI_FORMAT fmt = (chain && SUCCEEDED(chain->GetDesc(&desc)))
+            ? desc.BufferDesc.Format : DXGI_FORMAT_UNKNOWN;
+        // Never force G22_NONE_P709 onto an FP16 (scRGB) swapchain: DXGI rejects it with E_INVALIDARG.
+        if (!is_swapchain_on_hdr_output(chain) &&
+            fmt != DXGI_FORMAT_R16G16B16A16_FLOAT &&
+            is_hdr_color_space(color_space)) {
+            call_cs = DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
+        }
+    }
+    return original<SetColorSpace1Fn>(hook)(chain, call_cs);
+}
+
+HRESULT STDMETHODCALLTYPE set_color_space1(IDXGISwapChain3* chain, DXGI_COLOR_SPACE_TYPE color_space) {
+    return handle_set_color_space1(state().set_color_space, chain, color_space);
+}
+template<std::size_t I>
+HRESULT STDMETHODCALLTYPE set_color_space1_more(IDXGISwapChain3* chain, DXGI_COLOR_SPACE_TYPE color_space) {
+    return handle_set_color_space1(state().set_color_space_more[I], chain, color_space);
+}
+
 void sync_swapchain_tearing_state(IDXGISwapChain* chain) noexcept {
     if (!chain) return;
     DXGI_SWAP_CHAIN_DESC desc{};
@@ -172,6 +214,15 @@ void sync_swapchain_tearing_state(IDXGISwapChain* chain) noexcept {
         auto& s = state();
         s.swapchain_allows_tearing.store((desc.Flags & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING) != 0, std::memory_order_relaxed);
         s.swapchain_windowed.store(desc.Windowed != FALSE, std::memory_order_relaxed);
+        // Reset swapchain color space to sRGB when a splitscreen window lands on an SDR output.
+        if (dingosdk::splitscreen::is_unfocused_render_enabled() &&
+            desc.BufferDesc.Format != DXGI_FORMAT_R16G16B16A16_FLOAT &&
+            !is_swapchain_on_hdr_output(chain)) {
+            ComPtr<IDXGISwapChain3> chain3;
+            if (SUCCEEDED(chain->QueryInterface(IID_PPV_ARGS(&chain3))) && chain3) {
+                (void)chain3->SetColorSpace1(DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709);
+            }
+        }
     }
 }
 
@@ -329,10 +380,12 @@ ComPtr<IUnknown> hook_wrapped_swapchain(IDXGISwapChain* chain) {
     const std::array presents1{reinterpret_cast<void*>(present1_more<0>), reinterpret_cast<void*>(present1_more<1>), reinterpret_cast<void*>(present1_more<2>)};
     const std::array resizes{reinterpret_cast<void*>(resize_more<0>), reinterpret_cast<void*>(resize_more<1>), reinterpret_cast<void*>(resize_more<2>)};
     const std::array resizes1{reinterpret_cast<void*>(resize1_more<0>), reinterpret_cast<void*>(resize1_more<1>), reinterpret_cast<void*>(resize1_more<2>)};
+    const std::array sets_cs{reinterpret_cast<void*>(set_color_space1_more<0>), reinterpret_cast<void*>(set_color_space1_more<1>), reinterpret_cast<void*>(set_color_space1_more<2>)};
     const bool fresh = std::none_of(s.present_more.begin(), s.present_more.end(), [&](const Hook& hook) { return hook.target == base[8]; }) &&
                        s.present.target != base[8];
     const bool okay = add(s.present, s.present_more, base[8], presents) && add(s.present1, s.present1_more, table[22], presents1) &&
                       add(s.resize, s.resize_more, base[13], resizes) && add(s.resize1, s.resize1_more, table[39], resizes1);
+    (void)add(s.set_color_space, s.set_color_space_more, table[38], sets_cs);
     if (fresh || !okay)
         dingosdk::logging::printf(okay ? dingosdk::logging::Level::info : dingosdk::logging::Level::warning, dingosdk::logging::Channel::graphics,
             okay ? "The game's swapchain is a wrapper (%s) over %s's: both are watched for presentations."
@@ -651,6 +704,7 @@ extern "C" bool DingoSDKOverlayBindDx12(IDXGISwapChain* chain, ID3D12CommandQueu
         dingosdk::logging::write(dingosdk::logging::Level::warning, dingosdk::logging::Channel::graphics, "Swapchain hook setup incomplete; candidate ignored.");
         return false;
     }
+    (void)install(s.set_color_space, table[38], reinterpret_cast<void*>(set_color_space1));
     // The swapchain under a wrapper is the same chain to draw on, by the same queue: when it is
     // the one that presents (on Intel's GPUs it is), the overlay draws there.
     if (const auto under = hook_wrapped_swapchain(chain)) {
