@@ -23,6 +23,7 @@
 #include "Engine/Game/World/world_layer_types.h"
 #include "Extension/Multiplayer/Hud/game_ui_state.h"
 #include "Extension/UI/NativeMenu/native_menu.h"
+#include "Extension/Splitscreen/splitscreen_service.h"
 #include "Extension/Multiplayer/Hud/native_party.h"
 #include "Extension/Skater/client_source_spawn.h"
 #include "Extension/Skater/skater_animation.h"
@@ -3009,6 +3010,83 @@ public:
     bool graphics_monitor_windows_hdr(std::size_t monitor) override {
         return dingosdk::is_monitor_windows_hdr_enabled(monitor);
     }
+    void splitscreen_enable(bool on) override { dingosdk::splitscreen::set_enabled(on); }
+    bool splitscreen_is_enabled() override { return dingosdk::splitscreen::is_enabled(); }
+    void splitscreen_spawn_guest(std::uint32_t slot, std::uint32_t pad_slot) override {
+        dingosdk::splitscreen::spawn_guest(slot, pad_slot);
+    }
+    void splitscreen_despawn_guest(std::uint32_t slot) override { dingosdk::splitscreen::despawn_guest(slot); }
+    void splitscreen_despawn_all_guests() override { dingosdk::splitscreen::despawn_all_guests(); }
+    bool splitscreen_is_guest_spawned(std::uint32_t slot) override {
+        return dingosdk::splitscreen::is_guest_spawned(slot);
+    }
+    std::uint32_t splitscreen_active_guest_count() override { return dingosdk::splitscreen::active_guest_count(); }
+    std::uint32_t splitscreen_active_player_count() override { return dingosdk::splitscreen::active_player_count(); }
+    bool splitscreen_is_guest() override { return dingosdk::splitscreen::is_guest(); }
+    std::uint32_t splitscreen_guest_slot() override { return dingosdk::splitscreen::guest_slot(); }
+    bool splitscreen_is_active() override { return dingosdk::splitscreen::is_splitscreen_active(); }
+    void splitscreen_dropout() override { dingosdk::splitscreen::dropout(); }
+    void splitscreen_teleport_guest_to_p1(std::uint32_t slot) override {
+        dingosdk::splitscreen::teleport_guest_to_p1(slot);
+    }
+    void splitscreen_set_verbose_logging(bool on) override { dingosdk::splitscreen::set_verbose_logging(on); }
+    bool splitscreen_is_verbose_logging() override { return dingosdk::splitscreen::is_verbose_logging(); }
+    void splitscreen_set_layout(std::string_view layout) override {
+        if (const auto parsed = dingosdk::splitscreen::parse_layout_strict(layout)) {
+            dingosdk::splitscreen::set_layout(*parsed);
+        }
+    }
+    std::string splitscreen_get_layout() override {
+        return std::string(dingosdk::splitscreen::layout_name(dingosdk::splitscreen::get_layout()));
+    }
+    std::size_t splitscreen_monitor_count() override { return dingosdk::splitscreen::monitor_count(); }
+    std::vector<SplitscreenMonitorInfo> splitscreen_get_monitors_info() override {
+        std::vector<SplitscreenMonitorInfo> out;
+        for (const auto& m : dingosdk::splitscreen::get_monitors_info()) {
+            out.push_back({m.index, m.name, m.width, m.height, m.is_primary});
+        }
+        return out;
+    }
+    void splitscreen_identify_monitors() override { dingosdk::splitscreen::identify_monitors(); }
+    std::uint32_t splitscreen_get_primary_monitor() override { return dingosdk::splitscreen::get_primary_monitor(); }
+    std::uint32_t splitscreen_get_player_monitor(std::uint32_t slot) override {
+        return dingosdk::splitscreen::get_player_monitor(slot);
+    }
+    void splitscreen_set_player_monitor(std::uint32_t slot, std::uint32_t monitor) override {
+        dingosdk::splitscreen::set_player_monitor(slot, monitor);
+    }
+    std::string splitscreen_get_monitor_layout(std::size_t monitor) override {
+        return std::string(dingosdk::splitscreen::layout_name(dingosdk::splitscreen::get_monitor_layout(monitor)));
+    }
+    void splitscreen_set_monitor_layout(std::size_t monitor, std::string_view layout) override {
+        if (const auto parsed = dingosdk::splitscreen::parse_layout_strict(layout)) {
+            dingosdk::splitscreen::set_monitor_layout(monitor, *parsed);
+        }
+    }
+    bool splitscreen_is_in_cas() override { return dingosdk::splitscreen::is_in_cas(); }
+    std::uint32_t splitscreen_get_player_pad(std::uint32_t slot) override {
+        return dingosdk::splitscreen::get_player_pad(slot);
+    }
+    void splitscreen_set_player_pad(std::uint32_t slot, std::uint32_t pad) override {
+        dingosdk::splitscreen::set_player_pad(slot, pad);
+    }
+    bool splitscreen_is_pad_connected(std::uint32_t pad) override {
+        return dingosdk::splitscreen::is_pad_connected(pad);
+    }
+    bool splitscreen_is_guest_rumble() override { return dingosdk::splitscreen::is_guest_rumble(); }
+    void splitscreen_set_guest_rumble(bool on) override { dingosdk::splitscreen::set_guest_rumble(on); }
+    void splitscreen_set_audio_mode(std::string_view mode) override {
+        if (const auto parsed = dingosdk::splitscreen::parse_audio_mode_strict(mode)) {
+            dingosdk::splitscreen::set_audio_mode(*parsed);
+        }
+    }
+    std::string splitscreen_get_audio_mode() override {
+        return std::string(dingosdk::splitscreen::audio_mode_name(dingosdk::splitscreen::get_audio_mode()));
+    }
+    void splitscreen_set_audio_inverted(bool inverted) override {
+        dingosdk::splitscreen::set_audio_inverted(inverted);
+    }
+    bool splitscreen_is_audio_inverted() override { return dingosdk::splitscreen::is_audio_inverted(); }
     void release(std::string_view plugin) override {
         native_input_source::release_pad_output(plugin);
         if (const auto found = air_quieters_.find(plugin); found != air_quieters_.end()) {
