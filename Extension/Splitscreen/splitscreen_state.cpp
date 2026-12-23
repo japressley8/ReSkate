@@ -1,6 +1,7 @@
 #include "splitscreen_internal.h"
 #include "splitscreen_model.h"
 #include "splitscreen_service.h"
+#include "Extension/World/loading_screen.h"
 #include "Engine/Core/Log/logging.h"
 #include <algorithm>
 #include <array>
@@ -173,6 +174,7 @@ void ensure_host_resources_locked(ServiceContext& c) noexcept {
     }
 
     install_focus_hooks();
+    loading_screen::ensure_world_partition_hook(c.base);
     start_protoinput_focus_loop();
     c.host_resources_ready = true;
 }
@@ -202,14 +204,17 @@ bool is_verbose_logging() noexcept {
 }
 
 void set_verbose_logging(bool enabled) noexcept {
-    auto& c = ctx();
-    std::lock_guard lock(c.mutex);
-    c.verbose_logging = enabled;
-    g_verbose_logging.store(enabled, std::memory_order_relaxed);
-    if (c.ipc_state) {
-        c.ipc_state->verbose_logging = enabled;
-        ++c.ipc_state->sequence;
+    {
+        auto& c = ctx();
+        std::lock_guard lock(c.mutex);
+        c.verbose_logging = enabled;
+        g_verbose_logging.store(enabled, std::memory_order_relaxed);
+        if (c.ipc_state) {
+            c.ipc_state->verbose_logging = enabled;
+            ++c.ipc_state->sequence;
+        }
     }
+    perf_on_verbose_toggled(enabled);
 }
 
 std::uint32_t get_player_monitor(std::uint32_t player_slot) noexcept {
@@ -351,6 +356,55 @@ bool is_join_prompt_armed() noexcept {
     auto& c = ctx();
     std::lock_guard lock(c.mutex);
     return c.join_prompt.is_armed();
+}
+
+void update_map_switch_state(bool active, std::int32_t active_slot, std::uint64_t world, std::string_view map_label) noexcept {
+    auto& c = ctx();
+    std::lock_guard lock(c.mutex);
+    if (c.is_guest || !c.ipc_state) return;
+    c.ipc_state->map_switch_world = world;
+    c.ipc_state->map_switch_active_slot = active_slot;
+    std::memset(c.ipc_state->map_switch_label, 0, sizeof(c.ipc_state->map_switch_label));
+    if (!map_label.empty()) {
+        const std::size_t n = (std::min)(map_label.size(), sizeof(c.ipc_state->map_switch_label) - 1);
+        std::memcpy(c.ipc_state->map_switch_label, map_label.data(), n);
+    }
+    c.ipc_state->map_switch_active = active;
+}
+
+MapSwitchStatus get_map_switch_status() noexcept {
+    MapSwitchStatus out{};
+    auto& c = ctx();
+    std::lock_guard lock(c.mutex);
+    if (!c.ipc_state || c.ipc_state->magic != kIpcMagic || c.ipc_state->version != kIpcVersion) return out;
+    out.active = c.ipc_state->map_switch_active;
+    out.active_slot = c.ipc_state->map_switch_active_slot;
+    out.world = c.ipc_state->map_switch_world;
+    if (c.ipc_state->map_switch_label[0] != '\0') {
+        const std::size_t max_len = sizeof(c.ipc_state->map_switch_label) - 1;
+        out.map_label.assign(c.ipc_state->map_switch_label,
+            strnlen(c.ipc_state->map_switch_label, max_len));
+    }
+    return out;
+}
+
+void clear_host_session() noexcept {
+    auto& c = ctx();
+    std::lock_guard lock(c.mutex);
+    if (c.is_guest) return;
+    c.loopback_host_active = false;
+    if (c.ipc_state) {
+        c.ipc_state->host_session_active = false;
+        c.ipc_state->host_steam_id = 0;
+        c.ipc_state->host_secret = 0;
+        c.ipc_state->host_loopback_port = 0;
+        std::memset(c.ipc_state->host_loopback_token, 0, sizeof(c.ipc_state->host_loopback_token));
+        c.ipc_state->map_switch_active = false;
+        c.ipc_state->map_switch_active_slot = -1;
+        c.ipc_state->map_switch_world = 0;
+        std::memset(c.ipc_state->map_switch_label, 0, sizeof(c.ipc_state->map_switch_label));
+        ++c.ipc_state->sequence;
+    }
 }
 
 } // namespace dingosdk::splitscreen

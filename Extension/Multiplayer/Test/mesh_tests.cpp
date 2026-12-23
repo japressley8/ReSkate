@@ -146,6 +146,9 @@ bool is_splitscreen_active() noexcept { return false; }
 bool is_guest() noexcept { return false; }
 std::uint32_t guest_slot() noexcept { return 0; }
 std::uint32_t active_guest_count() noexcept { return 0; }
+void clear_host_session() noexcept {}
+void update_map_switch_state(bool, std::int32_t, std::uint64_t, std::string_view) noexcept {}
+MapSwitchStatus get_map_switch_status() noexcept { return {}; }
 }
 
 namespace dingosdk::multiplayer {

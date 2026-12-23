@@ -9,6 +9,7 @@
 #include "Extension/Settings/named_settings.h"
 #include "Extension/UI/Overlay/input_capture.h"
 #include "Extension/UI/Overlay/overlay.h"
+#include "Extension/World/loading_screen.h"
 #include "Engine/Core/Log/logging.h"
 #include "Engine/Game/Multiplayer/session_tools.h"
 #include <algorithm>
@@ -119,7 +120,7 @@ bool init(std::uintptr_t base) noexcept {
     return true;
 }
 
-void tick(std::uintptr_t, std::uintptr_t, bool ready, bool skater_live) noexcept {
+void tick(std::uintptr_t base, std::uintptr_t client, bool ready, bool skater_live) noexcept {
     // Fast path for normal single-player / online play: zero polling, locks, or hooks.
     auto& c_fast = ctx();
     const bool is_guest_now = g_is_guest.load(std::memory_order_relaxed);
@@ -216,6 +217,13 @@ void tick(std::uintptr_t, std::uintptr_t, bool ready, bool skater_live) noexcept
     HWND snap_host_wnd = nullptr;
     bool snap_host_dirty_style = false;
     RECT snap_host_rect{};
+    bool verbose_changed = false;
+    bool new_verbose_val = false;
+    bool scaling_is_guest = false;
+    std::uint32_t scaling_active_players = 1;
+    bool do_check_stuck_loading_screen = false;
+    bool do_perf_tick = false;
+    PerfContextSnapshot perf_snap{};
 
     {
         auto& c = ctx();
@@ -223,6 +231,61 @@ void tick(std::uintptr_t, std::uintptr_t, bool ready, bool skater_live) noexcept
         if (!c.initialized) return;
         c.tick_thread_id = GetCurrentThreadId();
         ++c.tick_count;
+
+        static bool s_was_skater_live = false;
+        static std::uint64_t s_skater_live_since_ms = 0;
+        static std::uint64_t s_last_stuck_loadscreen_check_ms = 0;
+        const bool world_live = ready && skater_live;
+        const bool became_live = !s_was_skater_live && world_live;
+        s_was_skater_live = world_live;
+        if (became_live) {
+            s_skater_live_since_ms = GetTickCount64();
+            s_last_stuck_loadscreen_check_ms = 0;
+        } else if (!world_live) {
+            s_skater_live_since_ms = 0;
+            s_last_stuck_loadscreen_check_ms = 0;
+        } else {
+            const std::uint64_t check_now_ms = GetTickCount64();
+            if (should_check_stuck_loading_screen(
+                    is_splitscreen_active_ctx(c), world_live, check_now_ms,
+                    s_skater_live_since_ms, s_last_stuck_loadscreen_check_ms)) {
+                s_last_stuck_loadscreen_check_ms = check_now_ms;
+                do_check_stuck_loading_screen = true;
+            }
+        }
+
+        // Self-heal DX12 swapchain drift after map switches or TierManager rebuilds, waiting
+        // until 2s after the skater is live so loading screen dismissal is never interrupted.
+        static std::uint64_t s_last_swapchain_drift_fix_ms = 0;
+        const bool has_applied_tile = c.is_guest
+            ? (c.last_applied_guest_w > 0 && c.last_applied_guest_h > 0)
+            : ((c.windows_tiled || active_guest_count(c) > 0) && c.last_applied_host_w > 0 && c.last_applied_host_h > 0);
+        if (has_applied_tile && is_splitscreen_active_ctx(c)) {
+            std::uint32_t sc_w = 0;
+            std::uint32_t sc_h = 0;
+            perf_current_swapchain_size(sc_w, sc_h);
+            const std::uint32_t target_w = static_cast<std::uint32_t>(
+                c.is_guest ? c.last_applied_guest_w : c.last_applied_host_w);
+            const std::uint32_t target_h = static_cast<std::uint32_t>(
+                c.is_guest ? c.last_applied_guest_h : c.last_applied_host_h);
+            const std::uint64_t now_ms = GetTickCount64();
+            if (should_reapply_display_for_swapchain_drift(
+                    true, world_live, target_w, target_h, sc_w, sc_h, now_ms, s_last_swapchain_drift_fix_ms,
+                    2000u, s_skater_live_since_ms, 2000u)) {
+                s_last_swapchain_drift_fix_ms = now_ms;
+                logging::log(logging::Level::info, logging::Channel::runtime,
+                    "[Splitscreen] Swapchain drift detected ({}x{} != expected {}x{}); re-applying tiled display resolution.",
+                    sc_w, sc_h, target_w, target_h);
+                if (c.is_guest) {
+                    c.last_applied_guest_w = 0;
+                    c.last_applied_guest_h = 0;
+                } else {
+                    c.last_applied_host_w = 0;
+                    c.last_applied_host_h = 0;
+                    c.pending_tile_windows.store(true, std::memory_order_relaxed);
+                }
+            }
+        }
 
         if (c.is_guest) {
             if (!c.ipc_state) {
@@ -249,9 +312,14 @@ void tick(std::uintptr_t, std::uintptr_t, bool ready, bool skater_live) noexcept
                     c.last_ipc_sequence = c.ipc_state->sequence;
                     const auto prev_audio_mode = c.audio_mode;
                     const bool prev_inverted = c.audio_inverted;
+                    const bool prev_verbose = c.verbose_logging;
                     c.audio_mode = c.ipc_state->audio_mode;
                     c.audio_inverted = c.ipc_state->audio_inverted;
                     c.verbose_logging = c.ipc_state->verbose_logging;
+                    if (c.verbose_logging != prev_verbose) {
+                        verbose_changed = true;
+                        new_verbose_val = c.verbose_logging;
+                    }
                     c.host_monitor_index = c.ipc_state->host_monitor_index;
                     bool layout_changed = (c.layout != c.ipc_state->layout);
                     bool graphics_changed = false;
@@ -661,6 +729,22 @@ void tick(std::uintptr_t, std::uintptr_t, bool ready, bool skater_live) noexcept
         }
 
         update_audio_routing(c);
+
+        scaling_is_guest = c.is_guest;
+        scaling_active_players = static_cast<std::uint32_t>(total_active_players(c));
+
+        if (c.verbose_logging) {
+            perf_snap.is_guest = c.is_guest;
+            perf_snap.guest_slot = c.guest_slot;
+            perf_snap.active_players = scaling_active_players;
+            perf_snap.base = c.base;
+            perf_snap.hwnd = c.is_guest
+                ? find_current_process_window()
+                : (c.host_window ? c.host_window : find_current_process_window());
+            perf_snap.graphics_preset = c.graphics_preset;
+            perf_snap.target_framerate = c.target_framerate;
+            do_perf_tick = true;
+        }
     }
 
     if (guest_try_join) {
@@ -693,13 +777,16 @@ void tick(std::uintptr_t, std::uintptr_t, bool ready, bool skater_live) noexcept
             guest_target_r.bottom - guest_target_r.top,
             (guest_retile_dirty_style ? SWP_FRAMECHANGED : 0) | SWP_NOACTIVATE | SWP_SHOWWINDOW);
     }
-    if (guest_apply_res && lua_startup::apply_runtime_display_resolution(
-            static_cast<unsigned>(guest_res_w), static_cast<unsigned>(guest_res_h))) {
-        auto& c = ctx();
-        std::lock_guard lock(c.mutex);
-        c.last_applied_guest_w = guest_res_w;
-        c.last_applied_guest_h = guest_res_h;
-        c.windows_tiled = false;
+    if (guest_apply_res) {
+        if (lua_startup::apply_runtime_display_resolution(
+                static_cast<unsigned>(guest_res_w), static_cast<unsigned>(guest_res_h))) {
+            auto& c = ctx();
+            std::lock_guard lock(c.mutex);
+            c.last_applied_guest_w = guest_res_w;
+            c.last_applied_guest_h = guest_res_h;
+            c.windows_tiled = false;
+        }
+        request_scaling_reapply();
     }
 
     if (do_restore_host) {
@@ -718,6 +805,10 @@ void tick(std::uintptr_t, std::uintptr_t, bool ready, bool skater_live) noexcept
                     c.ipc_state->host_secret = 0;
                     c.ipc_state->host_loopback_port = 0;
                     std::memset(c.ipc_state->host_loopback_token, 0, sizeof(c.ipc_state->host_loopback_token));
+                    c.ipc_state->map_switch_active = false;
+                    c.ipc_state->map_switch_active_slot = -1;
+                    c.ipc_state->map_switch_world = 0;
+                    std::memset(c.ipc_state->map_switch_label, 0, sizeof(c.ipc_state->map_switch_label));
                     ++c.ipc_state->sequence;
                 }
                 stop_loopback_now = was_loopback && multiplayer::is_local_loopback_session();
@@ -732,6 +823,7 @@ void tick(std::uintptr_t, std::uintptr_t, bool ready, bool skater_live) noexcept
         restore_host_window(c);
         restore_graphics_overrides(c);
         reset_audio_routing();
+        perf_emit_summary("session_stop", false);
         if (stop_focus_now) stop_protoinput_focus_loop();
     }
     if (do_tile_windows) tile_windows_edge_to_edge(ctx());
@@ -752,6 +844,20 @@ void tick(std::uintptr_t, std::uintptr_t, bool ready, bool skater_live) noexcept
     if (do_check_z_order) ensure_splitscreen_z_order(ctx());
     if (spawn_target_slot != 0) spawn_guest(spawn_target_slot, spawn_target_pad);
     log_tick_rate();
+
+    if (do_check_stuck_loading_screen && loading_screen::dismiss_if_visible(base, client)) {
+        logging::write(logging::Level::info, logging::Channel::runtime,
+            "[Splitscreen] Dismissed stuck loading screen after skater spawn.");
+    }
+    scaling_tick(scaling_is_guest, scaling_active_players, ready && skater_live);
+    if (verbose_changed) {
+        perf_on_verbose_toggled(new_verbose_val);
+    }
+    if (do_perf_tick) {
+        perf_tick(perf_snap);
+    } else if (!g_verbose_logging.load(std::memory_order_relaxed)) {
+        perf_on_verbose_toggled(false);
+    }
 }
 
 namespace {

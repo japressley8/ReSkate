@@ -1,7 +1,9 @@
 #include "splitscreen_internal.h"
+#include "splitscreen_scaling_model.h"
 #include "splitscreen_service.h"
 #include "splitscreen_model.h"
 #include "Engine/Core/Log/logging.h"
+#include "Engine/Game/World/world_layers.h"
 #include "Engine/Core/Platform/launcher_support.h"
 #include "Engine/Core/Platform/path_text.h"
 #include "Engine/Core/Platform/splitscreen_paths.h"
@@ -260,6 +262,17 @@ std::vector<wchar_t> create_guest_environment_block(
     env_map[L"RESKATE_WINDOW_WIDTH"] = std::to_wstring(width);
     env_map[L"RESKATE_WINDOW_HEIGHT"] = std::to_wstring(height);
     env_map[L"RESKATE_SPLITSCREEN_VERBOSE"] = verbose ? L"1" : L"0";
+    const bool custom_map = world_layers_custom_level.load(std::memory_order_acquire);
+    const std::uint32_t planned_players = std::clamp(active_player_count(), 2u, 4u);
+    const auto scaling = compute_scaling_profile(
+        true, planned_players, query_logical_core_count_scaling(), query_physical_vram_budget_mb(), custom_map);
+    env_map[L"RESKATE_SPLITSCREEN_CUSTOM_MAP"] = custom_map ? L"1" : L"0";
+    env_map[L"RESKATE_SPLITSCREEN_PLAYERS"] = std::to_wstring(planned_players);
+    env_map[L"RESKATE_SPLITSCREEN_WORKER_THREADS"] = std::to_wstring(scaling.worker_threads);
+    env_map[L"RESKATE_SPLITSCREEN_TEX_POOL_KB"] = std::to_wstring(scaling.texture_pool_kb());
+    if (!custom_map && env_map.find(L"RESKATE_MESH_POOL_MB") == env_map.end()) {
+        env_map[L"RESKATE_SPLITSCREEN_GUEST_MESH_POOL_MB"] = std::to_wstring(scaling.mesh_pool_mb);
+    }
 
     std::vector<wchar_t> buffer;
     for (const auto& [k, v] : env_map) {
@@ -756,6 +769,16 @@ void spawn_guest(std::uint32_t slot, std::uint32_t pad_slot) noexcept {
             cmd_args += hdr_enabled ? L" -splitscreen-hdr 1" : L" -splitscreen-hdr 0";
             if (mute_guest) cmd_args += L" -Audio.Mute 1 -AudioDevice.AudioVolume 0";
             if (verbose) cmd_args += L" -splitscreen-verbose";
+            const bool custom_map = world_layers_custom_level.load(std::memory_order_acquire);
+            const std::uint32_t planned_players = std::clamp(active_player_count(), 2u, 4u);
+            const auto boot_scaling = compute_scaling_profile(
+                true, planned_players, detail::query_logical_core_count_scaling(),
+                detail::query_physical_vram_budget_mb(), custom_map);
+            const auto scaling_cli = build_guest_scaling_cli_args(boot_scaling);
+            if (!scaling_cli.empty()) {
+                cmd_args += L" ";
+                cmd_args += scaling_cli;
+            }
 
             std::vector<wchar_t> cmd_buffer(cmd_args.begin(), cmd_args.end());
             cmd_buffer.push_back(L'\0');
@@ -1102,13 +1125,8 @@ void teleport_guest_to_p1(std::uint32_t slot) noexcept {
     (void)detail::try_teleport_guest_to_p1(slot);
 }
 
-void before_level_transition(std::uintptr_t, unsigned next) noexcept {
-    if (should_guest_exit_on_level_transition(is_guest(), next)) {
-        begin_guest_dropout_exit(next);
-    }
-}
-
 void on_window_closing() noexcept {
+    detail::perf_emit_summary("window_close", true);
     if (is_guest()) {
         dropout();
         return;
