@@ -14,7 +14,7 @@
 #include "park_previews.h"
 #include "chat_emotes.h"
 #include "Extension/Splitscreen/splitscreen_service.h"
-#include "Extension/Splitscreen/splitscreen_model.h"
+#include "Extension/Splitscreen/splitscreen_pacer_model.h"
 #include "input_capture.h"
 #include "cursor.h"
 #include <algorithm>
@@ -55,8 +55,8 @@ void draw_splitscreen_fps() {
 
     draw->AddRectFilled(box_min, box_max, IM_COL32(0, 0, 0, 160), 4.0f);
     draw->AddRect(box_min, box_max, IM_COL32(255, 255, 255, 40), 4.0f);
-    const float target_fps = static_cast<float>(
-        dingosdk::splitscreen::parse_clamped_target_fps_int(dingosdk::splitscreen::get_target_framerate()));
+    const double parsed_target = dingosdk::splitscreen::parse_pacer_target_fps(dingosdk::splitscreen::get_target_framerate());
+    const float target_fps = (parsed_target > 0.0) ? static_cast<float>(parsed_target) : 60.0f;
     const ImU32 text_col = (fps >= target_fps * 0.92f) ? IM_COL32(80, 230, 80, 255) :
                            (fps >= target_fps * 0.70f) ? IM_COL32(240, 200, 50, 255) :
                                                          IM_COL32(235, 70, 70, 255);

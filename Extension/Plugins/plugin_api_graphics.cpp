@@ -139,6 +139,32 @@ static int set_splitscreen_profile_active(lua_State* L) {
     return 0;
 }
 
+static int get_frame_work_ms(lua_State* L) {
+    auto& plugin = permitted(L, "graphics", "reskate.graphics.get_frame_work_ms");
+    const auto stats = game_of(plugin).graphics_get_frame_work_ms();
+    if (!stats.valid) {
+        lua_pushnumber(L, 0.0);
+        lua_pushnumber(L, 0.0);
+        return 2;
+    }
+    lua_pushnumber(L, static_cast<lua_Number>(stats.avg_ms));
+    lua_pushnumber(L, static_cast<lua_Number>(stats.p99_ms));
+    return 2;
+}
+
+static int get_frame_present_ms(lua_State* L) {
+    auto& plugin = permitted(L, "graphics", "reskate.graphics.get_frame_present_ms");
+    const auto stats = game_of(plugin).graphics_get_frame_present_ms();
+    if (!stats.valid) {
+        lua_pushnumber(L, 0.0);
+        lua_pushnumber(L, 0.0);
+        return 2;
+    }
+    lua_pushnumber(L, static_cast<lua_Number>(stats.avg_ms));
+    lua_pushnumber(L, static_cast<lua_Number>(stats.p99_ms));
+    return 2;
+}
+
 } // namespace
 
 void install_graphics_api([[maybe_unused]] Plugin& plugin, lua_State* L) {
@@ -159,6 +185,8 @@ void install_graphics_api([[maybe_unused]] Plugin& plugin, lua_State* L) {
         {"set_monitor_hdr_enabled", set_monitor_hdr_enabled},
         {"is_splitscreen_profile_active", is_splitscreen_profile_active},
         {"set_splitscreen_profile_active", set_splitscreen_profile_active},
+        {"get_frame_work_ms", get_frame_work_ms},
+        {"get_frame_present_ms", get_frame_present_ms},
     });
 }
 

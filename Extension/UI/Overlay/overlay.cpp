@@ -4,6 +4,7 @@
 #include "cursor.h"
 #include "park_previews.h"
 #include "chat_emotes.h"
+#include "Extension/Splitscreen/splitscreen_scaling_model.h"
 #include "Extension/Splitscreen/splitscreen_service.h"
 #include <dxgi1_6.h>
 
@@ -110,11 +111,15 @@ UINT prepare_present_tearing(UINT& interval, UINT flags, bool& added_tearing) no
     if (!dingosdk::splitscreen::is_unfocused_render_enabled()) return flags;
     interval = 0;
     auto& s = state();
-    if ((flags & DXGI_PRESENT_ALLOW_TEARING) != 0 || (flags & DXGI_PRESENT_TEST) != 0) return flags;
-    if (s.swapchain_allows_tearing.load(std::memory_order_relaxed) &&
-        s.swapchain_windowed.load(std::memory_order_relaxed) &&
-        !s.tearing_rejected.load(std::memory_order_relaxed) &&
-        !dingosdk::splitscreen::is_shared_monitor_tile()) {
+    if ((flags & DXGI_PRESENT_ALLOW_TEARING) != 0) return flags;
+    if (dingosdk::splitscreen::should_use_dxgi_tearing_present(
+            true,
+            interval,
+            flags,
+            s.swapchain_allows_tearing.load(std::memory_order_relaxed),
+            s.swapchain_windowed.load(std::memory_order_relaxed),
+            s.tearing_rejected.load(std::memory_order_relaxed),
+            dingosdk::splitscreen::is_shared_monitor_tile())) {
         added_tearing = true;
         return flags | DXGI_PRESENT_ALLOW_TEARING;
     }
@@ -231,7 +236,13 @@ HRESULT STDMETHODCALLTYPE present(IDXGISwapChain* chain, UINT interval, UINT fla
     bool added_tearing = false;
     const UINT call_flags = prepare_present_tearing(interval, flags, added_tearing);
     PresentGuard guard;
-    if (guard.outermost) guarded_render(chain, call_flags);
+    if (guard.outermost) {
+        guarded_render(chain, call_flags);
+        if ((call_flags & DXGI_PRESENT_TEST) == 0 &&
+            (dingosdk::splitscreen::is_splitscreen_active() || dingosdk::splitscreen::is_guest())) {
+            dingosdk::splitscreen::pace_present_frame();
+        }
+    }
     const HRESULT result = call_present_with_tearing_fallback(
         [&](UINT f) { return original<PresentFn>(state().present)(chain, interval, f); },
         call_flags, added_tearing);
@@ -249,7 +260,13 @@ HRESULT STDMETHODCALLTYPE present1(IDXGISwapChain1* chain, UINT interval, UINT f
     bool added_tearing = false;
     const UINT call_flags = prepare_present_tearing(interval, flags, added_tearing);
     PresentGuard guard;
-    if (guard.outermost) guarded_render(chain, call_flags);
+    if (guard.outermost) {
+        guarded_render(chain, call_flags);
+        if ((call_flags & DXGI_PRESENT_TEST) == 0 &&
+            (dingosdk::splitscreen::is_splitscreen_active() || dingosdk::splitscreen::is_guest())) {
+            dingosdk::splitscreen::pace_present_frame();
+        }
+    }
     const HRESULT result = call_present_with_tearing_fallback(
         [&](UINT f) { return original<Present1Fn>(state().present1)(chain, interval, f, parameters); },
         call_flags, added_tearing);
@@ -267,7 +284,13 @@ HRESULT STDMETHODCALLTYPE present_more(IDXGISwapChain* chain, UINT interval, UIN
     bool added_tearing = false;
     const UINT call_flags = prepare_present_tearing(interval, flags, added_tearing);
     PresentGuard guard;
-    if (guard.outermost) guarded_render(chain, call_flags);
+    if (guard.outermost) {
+        guarded_render(chain, call_flags);
+        if ((call_flags & DXGI_PRESENT_TEST) == 0 &&
+            (dingosdk::splitscreen::is_splitscreen_active() || dingosdk::splitscreen::is_guest())) {
+            dingosdk::splitscreen::pace_present_frame();
+        }
+    }
     return call_present_with_tearing_fallback(
         [&](UINT f) { return original<PresentFn>(state().present_more[I])(chain, interval, f); },
         call_flags, added_tearing);
@@ -278,7 +301,13 @@ HRESULT STDMETHODCALLTYPE present1_more(IDXGISwapChain1* chain, UINT interval, U
     bool added_tearing = false;
     const UINT call_flags = prepare_present_tearing(interval, flags, added_tearing);
     PresentGuard guard;
-    if (guard.outermost) guarded_render(chain, call_flags);
+    if (guard.outermost) {
+        guarded_render(chain, call_flags);
+        if ((call_flags & DXGI_PRESENT_TEST) == 0 &&
+            (dingosdk::splitscreen::is_splitscreen_active() || dingosdk::splitscreen::is_guest())) {
+            dingosdk::splitscreen::pace_present_frame();
+        }
+    }
     return call_present_with_tearing_fallback(
         [&](UINT f) { return original<Present1Fn>(state().present1_more[I])(chain, interval, f, parameters); },
         call_flags, added_tearing);

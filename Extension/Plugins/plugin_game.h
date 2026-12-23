@@ -1708,6 +1708,13 @@ public:
     virtual void graphics_set_monitor_hdr(std::size_t /*monitor*/, bool /*enabled*/) {}
     virtual bool graphics_is_splitscreen_profile_active() { return false; }
     virtual void graphics_set_splitscreen_profile_active(bool /*active*/) {}
+    struct SplitscreenFrameWorkStats {
+        float avg_ms{};
+        float p99_ms{};
+        bool valid{};
+    };
+    virtual SplitscreenFrameWorkStats graphics_get_frame_work_ms() { return {}; }
+    virtual SplitscreenFrameWorkStats graphics_get_frame_present_ms() { return {}; }
     // Local co-op lifecycle, window layout, pad routing, and audio routing (plugin_api_splitscreen.cpp).
     struct SplitscreenMonitorInfo {
         std::size_t index{};
