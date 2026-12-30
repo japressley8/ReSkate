@@ -195,4 +195,19 @@ inline constexpr std::array<unsigned char, 8> worker_loop_pred_state_exit_patch{
     0x89,0x4b,0x5c,                          // mov [rbx+0x5c],ecx (restore state -> 3)
     0x83,0xf8,0x09,                          // cmp eax,9
     0x75,0xdb};                              // jne 0x3222647 (loop latch unless stopping == 9)
+
+// 7. CameraBehaviour StateStream add_object(self, desc, init, compartment) (0x1767e70):
+// The StateStream at self + 0x40 holds a 4-entry compartment pointer array at +0x60..+0x78
+// (zeroed by 32-byte vmovups in ctor 0x17624d0). Caller 0x176dbc0 defaults compartment to 0 when
+// EntityBus is null, but passes EntityBus::vfunc_0x20() unchecked when non-null. During coop
+// challenge celebration teleports (skater teardown/recreation), that call can return 0xFF, causing
+// 0x176bb00 to index [rdi + 0xFF*8 + 0x60] out of bounds and crash at 0x176bb41 (`mov r10d, [r9+0x68]`
+// after `mov r9, [r11+0x40]`). Caller 0x176e3a9 treats a 0 return as "not registered".
+inline constexpr Fingerprint camera_behaviour_add{0x1767e70, {
+    0x40,0x53,0x55,0x56,0x57,0x41,0x56,0x41,0x57,0x48,0x83,0xec,0x58,0x48,0x8d,0x79,
+    0x40,0x45,0x0f,0xb6,0xf1,0x48,0x8d,0x8f,0xb8,0x00,0x00,0x00,0x4d,0x8b,0xf8,0x48}};
+inline constexpr std::uintptr_t camera_behaviour_stream_offset = 0x40;
+inline constexpr std::uintptr_t camera_behaviour_compartments_offset = 0x60;
+inline constexpr std::uintptr_t camera_behaviour_compartment_sub_offset = 0x40;
+inline constexpr std::uint8_t camera_behaviour_compartment_count = 4;
 }

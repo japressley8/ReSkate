@@ -109,6 +109,21 @@ void set_guest_rumble(bool rumble) noexcept;
 bool is_in_cas() noexcept;
 
 // Session guard & lifecycle notifications
+struct MapSwitchStatus {
+    bool active{false};
+    std::int32_t active_slot{-1};
+    std::uint64_t world{0};
+    std::string map_label;
+};
+
+void update_map_switch_state(bool active, std::int32_t active_slot, std::uint64_t world, std::string_view map_label) noexcept;
+MapSwitchStatus get_map_switch_status() noexcept;
+void clear_host_session() noexcept;
+void record_present_frame(std::uint32_t swapchain_width, std::uint32_t swapchain_height) noexcept;
+bool install_startup_scaling(std::uintptr_t base) noexcept;
+bool should_use_compact_guest_pools_env() noexcept;
+void notify_tier_rebuilt() noexcept;
+
 bool is_online_session_blocking_splitscreen() noexcept;
 void before_level_transition(std::uintptr_t base, unsigned next) noexcept;
 void on_window_closing() noexcept;

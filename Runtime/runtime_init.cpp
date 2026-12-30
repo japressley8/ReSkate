@@ -204,6 +204,7 @@ extern "C" __declspec(dllexport) BOOL WINAPI DingoSDKDebugInitialize() {
         if (!dingosdk::runtime::initialize_bootstrap(r.base, bootstrap_failure)) return startup_failed(bootstrap_failure);
         if (is_splitscreen_guest) {
             dingosdk::splitscreen::install_focus_hooks();
+            dingosdk::loading_screen::ensure_world_partition_hook(r.base);
         }
 
         // Skate imports its graphics factory from the sibling Streamline
@@ -612,6 +613,7 @@ extern "C" __declspec(dllexport) BOOL WINAPI DingoSDKDebugInitialize() {
                 if (next == 24 || next == 25) dingosdk::set_game_shutting_down(true);
                 dingosdk::trainer::before_level_transition(next);
                 dingosdk::profile_runtime::clear_host_music_channel_pointer();
+                dingosdk::loading_screen::before_level_transition(next);
                 dingosdk::splitscreen::before_level_transition(base, next);
                 dingosdk::effects::before_level_transition(next);
                 dingosdk::skater_events::before_level_transition(next);

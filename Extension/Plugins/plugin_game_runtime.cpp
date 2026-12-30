@@ -3228,6 +3228,10 @@ public:
         dingosdk::splitscreen::set_audio_inverted(inverted);
     }
     bool splitscreen_is_audio_inverted() override { return dingosdk::splitscreen::is_audio_inverted(); }
+    SplitscreenMapSwitchStatus splitscreen_get_map_switch_status() override {
+        const auto st = dingosdk::splitscreen::get_map_switch_status();
+        return {st.active, st.active_slot, st.map_label};
+    }
     void release(std::string_view plugin) override {
         held_tier_settings::release(plugin);
         if (verbose_logging_owner_ == plugin) {
