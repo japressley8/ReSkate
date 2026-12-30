@@ -116,10 +116,19 @@ struct MapSwitchStatus {
     std::string map_label;
 };
 
+struct FrameWorkTimeSummary {
+    float avg_ms{0.0f};
+    float p99_ms{0.0f};
+    bool valid{false};
+};
+
 void update_map_switch_state(bool active, std::int32_t active_slot, std::uint64_t world, std::string_view map_label) noexcept;
 MapSwitchStatus get_map_switch_status() noexcept;
 void clear_host_session() noexcept;
 void record_present_frame(std::uint32_t swapchain_width, std::uint32_t swapchain_height) noexcept;
+void pace_present_frame() noexcept;
+FrameWorkTimeSummary get_frame_work_stats() noexcept;
+FrameWorkTimeSummary get_frame_present_stats() noexcept;
 bool install_startup_scaling(std::uintptr_t base) noexcept;
 bool should_use_compact_guest_pools_env() noexcept;
 void notify_tier_rebuilt() noexcept;

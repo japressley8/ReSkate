@@ -1,5 +1,6 @@
 #include "splitscreen_internal.h"
 #include "splitscreen_model.h"
+#include "splitscreen_pacer_model.h"
 #include "splitscreen_scaling_model.h"
 #include "splitscreen_service.h"
 #include "Engine/Core/Log/logging.h"
@@ -519,16 +520,18 @@ bool apply_profile_container_settings_impl(bool splitscreen) noexcept {
             }
         }
 
+        const bool pacer_active = splitscreen && is_splitscreen_active_ctx(c);
         const std::uint32_t fps_int = parse_clamped_target_fps_int(want_fps);
         (void)apply_tier_user_setting("Target Simulation", sim_tier_key_for_fps(fps_int));
-        (void)apply_tier_user_setting("Target Framerate", fps_to_tier_key(want_fps));
+        (void)apply_tier_user_setting("Target Framerate",
+            pacer_active ? "target_uncapped_present_tltr" : fps_to_tier_key(want_fps));
 
-        if (fps_int < 45u) {
-            (void)change_named_setting("ThreeLaneTimeRegulator.DefaultRenderFrequency", "30.0", false);
-        } else if (fps_int <= 60u) {
-            (void)change_named_setting("ThreeLaneTimeRegulator.DefaultRenderFrequency", "60.0", false);
-        } else {
+        if (pacer_active || fps_int > 60u) {
             (void)change_named_setting("ThreeLaneTimeRegulator.DefaultRenderFrequency", "300.0", false);
+        } else if (fps_int < 45u) {
+            (void)change_named_setting("ThreeLaneTimeRegulator.DefaultRenderFrequency", "30.0", false);
+        } else {
+            (void)change_named_setting("ThreeLaneTimeRegulator.DefaultRenderFrequency", "60.0", false);
         }
         c.fps_reapply_ticks = 3;
 
