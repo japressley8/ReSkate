@@ -3090,19 +3090,57 @@ public:
     }
     bool graphics_apply_tier_setting(std::string_view plugin, std::string_view key,
                                      std::string_view value, std::string& error) override {
+        if (multiplayer_settings_locked() && !multiplayer::is_local_loopback_session() && key == "Target Simulation") {
+            error = "Target Simulation changes how the game plays, so it cannot be changed during a multiplayer session";
+            return false;
+        }
+        if (dingosdk::splitscreen::is_enabled() || dingosdk::splitscreen::is_splitscreen_active() ||
+            dingosdk::splitscreen::is_splitscreen_profile_active()) {
+            return dingosdk::splitscreen::splitscreen_apply_tier_setting(key, value);
+        }
         return held_tier_settings::set(plugin, key, value, error);
     }
     std::string graphics_read_tier_setting(std::string_view key) override {
+        if (dingosdk::splitscreen::is_enabled() || dingosdk::splitscreen::is_splitscreen_active() ||
+            dingosdk::splitscreen::is_splitscreen_profile_active()) {
+            return dingosdk::splitscreen::splitscreen_read_tier_setting(key);
+        }
         return dingosdk::read_tier_user_setting(key);
     }
     void graphics_request_tier_rebuild() override {
         dingosdk::request_tier_rebuild(false);
     }
     std::vector<std::string> graphics_presets() override {
+        if (dingosdk::splitscreen::is_enabled() || dingosdk::splitscreen::is_splitscreen_active()) {
+            return dingosdk::splitscreen::get_graphics_presets();
+        }
         return dingosdk::discovered_graphics_presets();
     }
     bool graphics_monitor_windows_hdr(std::size_t monitor) override {
         return dingosdk::is_monitor_windows_hdr_enabled(monitor);
+    }
+    std::string graphics_get_preset() override { return dingosdk::splitscreen::get_graphics_preset(); }
+    void graphics_set_preset(std::string_view preset) override { dingosdk::splitscreen::set_graphics_preset(preset); }
+    std::string graphics_get_target_framerate() override { return dingosdk::splitscreen::get_target_framerate(); }
+    void graphics_set_target_framerate(std::string_view fps) override { dingosdk::splitscreen::set_target_framerate(fps); }
+    bool graphics_is_show_fps() override { return dingosdk::splitscreen::is_show_fps(); }
+    void graphics_set_show_fps(std::string_view plugin, bool show) override {
+        if (show && show_fps_owner_.empty()) {
+            show_fps_owner_ = std::string(plugin);
+            show_fps_before_ = dingosdk::splitscreen::is_show_fps();
+        } else if (!show && show_fps_owner_ == plugin) {
+            show_fps_owner_.clear();
+        }
+        dingosdk::splitscreen::set_show_fps(show);
+    }
+    bool graphics_is_hdr_enabled() override { return dingosdk::splitscreen::is_hdr_enabled(); }
+    bool graphics_is_monitor_hdr(std::size_t monitor) override { return dingosdk::splitscreen::is_monitor_hdr_enabled(monitor); }
+    void graphics_set_monitor_hdr(std::size_t monitor, bool enabled) override {
+        dingosdk::splitscreen::set_monitor_hdr_enabled(monitor, enabled);
+    }
+    bool graphics_is_splitscreen_profile_active() override { return dingosdk::splitscreen::is_splitscreen_profile_active(); }
+    void graphics_set_splitscreen_profile_active(bool active) override {
+        dingosdk::splitscreen::set_splitscreen_profile_active(active);
     }
     void splitscreen_enable(bool on) override { dingosdk::splitscreen::set_enabled(on); }
     bool splitscreen_is_enabled() override { return dingosdk::splitscreen::is_enabled(); }
@@ -3116,6 +3154,7 @@ public:
     }
     std::uint32_t splitscreen_active_guest_count() override { return dingosdk::splitscreen::active_guest_count(); }
     std::uint32_t splitscreen_active_player_count() override { return dingosdk::splitscreen::active_player_count(); }
+    bool splitscreen_is_join_prompt_armed() override { return dingosdk::splitscreen::is_join_prompt_armed(); }
     bool splitscreen_is_guest() override { return dingosdk::splitscreen::is_guest(); }
     std::uint32_t splitscreen_guest_slot() override { return dingosdk::splitscreen::guest_slot(); }
     bool splitscreen_is_active() override { return dingosdk::splitscreen::is_splitscreen_active(); }
@@ -3194,6 +3233,10 @@ public:
         if (verbose_logging_owner_ == plugin) {
             dingosdk::splitscreen::set_verbose_logging(verbose_logging_before_);
             verbose_logging_owner_.clear();
+        }
+        if (show_fps_owner_ == plugin) {
+            dingosdk::splitscreen::set_show_fps(show_fps_before_);
+            show_fps_owner_.clear();
         }
         native_input_source::release_pad_output(plugin);
         if (muters_.asks(plugin)) game_mute(plugin, false);
@@ -3363,8 +3406,8 @@ private:
     std::string player_, recorder_, thrower_, capturer_;
     std::string keys_owner_; // the plugin whose keys the game does not see
     std::string buttons_owner_, free_camera_owner_, pad_flight_owner_, competition_owner_, hold_owner_;
-    std::string verbose_logging_owner_;
-    bool verbose_logging_before_{};
+    std::string verbose_logging_owner_, show_fps_owner_;
+    bool verbose_logging_before_{}, show_fps_before_{};
     std::uint64_t capture_until_{}, flight_read_at_{};
     std::optional<FlightInput> flight_;
     // By (trick, pop): the plugin and its clip.

@@ -71,6 +71,7 @@ struct Challenge {
     std::vector<std::uint64_t> order;    // participants, leader first
     std::set<std::uint64_t> out;         // quit, opted out or left the session
     bool leader{}, started{};            // started: the local copy runs
+    bool left_sent{}, leave_local{};     // left_sent: challenge_leave sent; leave_local: exit guest copy after loopback leader left
     std::uint64_t requested_at{};        // guest: when its copy was asked to start
     std::vector<std::uint32_t> ids;      // the virtual ids in the local copy, in participant order
     std::map<std::uint64_t, std::uint32_t> departed; // players gone from the session: their id here
@@ -259,6 +260,7 @@ struct Relay {
     std::map<std::uint64_t, std::uint64_t> declined;
     bool party_settings{};
     std::uint64_t next_party_settings{};
+    bool local_loopback{};
 };
 Relay &relay() {
     static auto *value = new Relay;
@@ -655,8 +657,10 @@ void on_local(Relay &r, ThrowdownLocalAction &a, std::uint64_t now) {
         break;
     case Local::quit:
         // Quitting a coop challenge: the other copies let the local player go.
-        if (r.challenge && r.challenge->started && !r.running)
+        if (r.challenge && r.challenge->started && !r.running && !r.challenge->left_sent) {
+            r.challenge->left_sent = true;
             send(r, message(Kind::challenge_leave, r.challenge->key.leader, r.challenge->key.id));
+        }
         if (r.running) {
             send(r, message(Kind::leave, r.running->leader, r.running->id));
             note("you quit the linked throwdown; the other players resolve your turns.");
@@ -937,6 +941,17 @@ void pump_challenge(Relay &r, std::uint64_t now) {
         }
         return;
     }
+    if (c.leave_local && r.in_world) {
+        if (r.celebration.has_value()) {
+            // Already entered the local finish/celebration screen; do not interrupt it.
+            c.leave_local = false;
+            c.left_sent = true;
+        } else if (const auto local = local_native_player_id(); local && queue_challenge_leave(local)) {
+            c.leave_local = false;
+            c.left_sent = true;
+            note("the leader left the local coop challenge; leaving this copy too.");
+        }
+    }
     while (!c.held.empty() && r.in_world && r.prepared) {
         if (!apply_challenge_input(r, c, c.held.front().first, c.held.front().second)) break;
         c.held.pop_front();
@@ -991,6 +1006,8 @@ void on_challenge_message(Relay &r, std::uint64_t sender, const ThrowdownMessage
     auto &c = *r.challenge;
     if (m.kind == Kind::challenge_leave || m.kind == Kind::challenge_optout) {
         if (!c.out.insert(sender).second) return;
+        const bool loopback_leader_left = r.local_loopback && !c.leader && sender == c.key.leader;
+        if (loopback_leader_left) c.leave_local = true;
         note("player {:#x} is out of the coop challenge.", sender);
         if (!c.started) {
             // Not started here yet: the copy starts without them.
@@ -998,6 +1015,11 @@ void on_challenge_message(Relay &r, std::uint64_t sender, const ThrowdownMessage
             std::erase(c.ids, id);
             std::lock_guard lock(r.mutex);
             std::erase(r.plan.ids, id);
+            return;
+        }
+        if (loopback_leader_left) {
+            // Leave via LeaveInProgressRequested for the local player (or stay undisturbed if already in celebration).
+            pump_challenge(r, now);
             return;
         }
     } else if (c.out.contains(sender)) {
@@ -1058,8 +1080,15 @@ void on_challenge_local(Relay &r, const ThrowdownLocalAction &a, std::uint64_t n
             send(r, m);
         }
         return;
-    case Local::challenge_ended:
-        if (r.challenge) note("the linked coop challenge ended here.");
+    case Local::challenge_ended: {
+        const bool completed_celebration = r.celebration && r.celebration->layout >= 0;
+        if (r.challenge) {
+            if (r.challenge->started && !r.challenge->left_sent && (!completed_celebration || r.local_loopback)) {
+                r.challenge->left_sent = true;
+                send(r, message(Kind::challenge_leave, r.challenge->key.leader, r.challenge->key.id));
+            }
+            note("the linked coop challenge ended here.");
+        }
         // The celebration runs before the activity lets the player go; its spots stay a little.
         r.challenge.reset();
         {
@@ -1068,6 +1097,7 @@ void on_challenge_local(Relay &r, const ThrowdownLocalAction &a, std::uint64_t n
             r.plan.leader_start.reset();
         }
         return;
+    }
     default: return;
     }
 }
@@ -1079,7 +1109,15 @@ void update_celebration(Relay &r, std::uint64_t now) {
     if (!r.celebration) return;
     auto &c = *r.celebration;
     if (now - c.at > 25000) { r.celebration.reset(); return; }
-    if (c.layout != -2 || now - c.at < 800 || !r.position) return;
+    if (c.layout != -2) {
+        if (!r.challenge && r.position) {
+            float d2{};
+            for (int k = 0; k < 3; ++k) d2 += ((*r.position)[k] - c.home[k]) * ((*r.position)[k] - c.home[k]);
+            if (d2 > 4.f * 4.f) { r.celebration.reset(); return; }
+        }
+        return;
+    }
+    if (now - c.at < 800 || !r.position) return;
     constexpr std::array<std::array<int, 3>, 4> layouts{{{3, 7, 11}, {0, 1, 2}, {4, 5, 6}, {8, 9, 10}}};
     const auto at = [](const std::array<float, 12> &t, const std::array<int, 3> &l) {
         return std::array<float, 3>{t[l[0]], t[l[1]], t[l[2]]};
@@ -1091,12 +1129,16 @@ void update_celebration(Relay &r, std::uint64_t now) {
         for (int k = 0; k < 3; ++k) d2 += (p[k] - (*r.position)[k]) * (p[k] - (*r.position)[k]);
         if (d2 < best) { best = d2; c.layout = i; }
     }
-    if (best > 4.f * 4.f) c.layout = -1;
+    if (best > 4.f * 4.f) {
+        if (!r.challenge) { r.celebration.reset(); return; }
+        c.layout = -1;
+    }
     c.home = c.layout >= 0 ? at(c.raw.spots[0], layouts[static_cast<std::size_t>(c.layout)]) : *r.position;
     for (int k = 0; k < 3; ++k) c.lift[k] = (*r.position)[k] - c.home[k];
     // Participant order after the local player: the k-th virtual player takes Player(k+2).
     const auto &ids = r.celebration_ids;
-    for (std::size_t k = 0; k < ids.size() && k + 1 < c.raw.spots.size(); ++k) {
+    const std::size_t spot_limit = c.raw.count ? std::min<std::size_t>(c.raw.count, c.raw.spots.size()) : c.raw.spots.size();
+    for (std::size_t k = 0; k < ids.size() && k + 1 < spot_limit; ++k) {
         const auto player = player_of(r, ids[k]);
         if (!player) continue;
         std::array<float, 3> spot = c.home;
@@ -1648,6 +1690,7 @@ std::vector<std::vector<std::uint8_t>> tick_throwdown_relay(std::uintptr_t base,
             r.spectating = 0;
             waiting_offboard.store(false, std::memory_order_release);
             r.local = 0;
+            r.local_loopback = false;
             r.peers.clear();
             r.outgoing.clear();
             {
@@ -1674,6 +1717,7 @@ std::vector<std::vector<std::uint8_t>> tick_throwdown_relay(std::uintptr_t base,
             r.world = input.world;
         }
         r.in_world = input.in_world;
+        r.local_loopback = input.local_loopback;
         r.position = input.position;
         r.player_names.clear();
         r.party.clear();

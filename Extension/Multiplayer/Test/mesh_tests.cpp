@@ -136,6 +136,17 @@ namespace dingosdk::plugins {
 void receive_message(std::uint64_t, const std::vector<std::uint8_t>&, bool) noexcept {}
 std::vector<std::vector<std::uint8_t>> take_outgoing() noexcept { return {}; }
 }
+namespace dingosdk::offline_steam {
+std::uint64_t guest_steam_id(std::uint32_t slot) noexcept {
+    return 0x0110000100000001ull + (slot ? slot : 1u);
+}
+}
+namespace dingosdk::splitscreen {
+bool is_splitscreen_active() noexcept { return false; }
+bool is_guest() noexcept { return false; }
+std::uint32_t guest_slot() noexcept { return 0; }
+std::uint32_t active_guest_count() noexcept { return 0; }
+}
 
 namespace dingosdk::multiplayer {
 struct SimulatedNetwork {
@@ -294,7 +305,8 @@ bool SteamTransport::join_local_loopback(std::uint64_t, std::uint64_t, std::uint
                                          const std::array<std::uint8_t, 16> &) {
     return false;
 }
-bool SteamTransport::is_local_loopback() const noexcept { return false; }
+bool fake_local_loopback{};
+bool SteamTransport::is_local_loopback() const noexcept { return fake_local_loopback; }
 
 // No native/game/UI calls in this harness.
 NativeFrame tick_frame;
@@ -768,6 +780,60 @@ void party_checks() {
     stop(third, "Left"); sim.run(40);
     check(!host.local_party && host.parties.parties().empty(), "A guest who left the lobby stayed in the host's party");
     std::cout << "Lobby parties: nobody by default, invites, two parties, party chat, leaving and departures passed.\n";
+}
+void test_local_loopback_auto_party() {
+    struct Guard {
+        ~Guard() { fake_local_loopback = false; }
+    } guard;
+    fake_local_loopback = false;
+    Simulation sim;
+    for (unsigned i = 0; i < 3; ++i) sim.add();
+    sim.run(60); sim.fresh(3);
+    auto &host = *sim.nodes[0], &p2 = *sim.nodes[1], &p3 = *sim.nodes[2];
+    const auto id = [](const Session &s) { return s.transport.status().local_id; };
+
+    // Non-loopback sessions leave peers un-partied.
+    tick_host_parties(host, 1000);
+    check(!host.parties.party_of(id(host)) && !host.parties.party_of(id(p2)) && !host.parties.party_of(id(p3)),
+          "Non-loopback tick_host_parties unexpectedly auto-partied peers");
+
+    // Loopback sessions automatically put every handshaken guest into P1's party.
+    fake_local_loopback = true;
+    host.roster_dirty = false;
+    tick_host_parties(host, 2000);
+    const auto party_id = host.parties.party_of(id(host));
+    check(party_id && host.parties.party_of(id(p2)) == party_id && host.parties.party_of(id(p3)) == party_id,
+          "Loopback tick_host_parties did not put P2 and P3 in P1's party");
+    check(host.roster_dirty, "Loopback auto-party did not mark roster dirty");
+    const auto *details = host.parties.party(party_id);
+    check(details && details->leader == id(host), "Loopback auto-party did not keep P1 as leader");
+
+    std::vector<Member> members{{id(host), 1, "P1"}, {id(p2), 1, "P2"}, {id(p3), 1, "P3"}};
+    fill_roster_parties(host, members);
+    check(members[0].party == party_id && members[0].party_leader &&
+              members[1].party == party_id && !members[1].party_leader &&
+              members[2].party == party_id && !members[2].party_leader,
+          "fill_roster_parties did not assign P1 leader and P2/P3 members");
+
+    // Departures shrink/dissolve and rejoin re-creates P1's party cleanly.
+    auto *p2_peer = find_peer(host, id(p2));
+    auto *p3_peer = find_peer(host, id(p3));
+    check(p2_peer && p3_peer, "Expected P2 and P3 peers");
+    p2_peer->handshaken = false;
+    tick_host_parties(host, 3000);
+    check(host.parties.party_of(id(host)) == party_id && !host.parties.party_of(id(p2)) &&
+              host.parties.party_of(id(p3)) == party_id,
+          "Removing P2 did not keep P1 and P3 partied");
+    p3_peer->handshaken = false;
+    tick_host_parties(host, 4000);
+    check(!host.parties.party_of(id(host)) && host.parties.parties().empty(),
+          "Removing last guest did not dissolve party");
+    p2_peer->handshaken = true;
+    tick_host_parties(host, 5000);
+    const auto new_party = host.parties.party_of(id(host));
+    check(new_party && host.parties.party_of(id(p2)) == new_party,
+          "Rejoining guest did not re-create P1's party");
+    std::cout << "Local loopback auto-party checks passed.\n";
 }
 // A player's badge and colour, in chat and on their nametag: who the backend lists them as
 // comes before what they are in the lobby, and a developer before the other lists.
@@ -2665,6 +2731,7 @@ int main(int argc, char **argv) {
         dingosdk::multiplayer::plugin_chat_command_checks();
         dingosdk::multiplayer::ignore_checks();
         dingosdk::multiplayer::party_checks();
+        dingosdk::multiplayer::test_local_loopback_auto_party();
         dingosdk::multiplayer::role_checks();
         dingosdk::multiplayer::global_ban_checks();
         dingosdk::multiplayer::physics_extras_checks();
